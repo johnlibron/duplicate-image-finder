@@ -1,0 +1,2264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Duplicate Image Finder</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1e222d; --border: #2a2f3d;
+    --text: #e6e8ef; --muted: #8b93a7; --accent: #5b8cff; --accent2: #7c5cff;
+    --danger: #ef5a5a; --warn: #e8a13d; --ok: #45c98a;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text); }
+  header { padding: 20px 28px; border-bottom: 1px solid var(--border); }
+  header h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 24px 20px 100px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; margin-bottom: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--text); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 12px; }
+  .chip { background: var(--panel2); border: 1px solid var(--border); border-radius: 20px; padding: 6px 12px;
+    font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .chip button { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0; }
+  .empty-chips { color: var(--muted); font-size: 13px; padding: 6px 0; }
+  button { font-family: inherit; cursor: pointer; }
+  .btn { background: var(--accent); color: #fff; border: none; border-radius: 7px; padding: 8px 16px; font-size: 13px; font-weight: 600; }
+  .btn:hover { opacity: .9; }
+  .btn.secondary { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  .btn.danger { background: var(--danger); }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+  .btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 6px; }
+  label.opt { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 10px 0; }
+  input[type=range] { width: 200px; vertical-align: middle; }
+  input[type=text] { background:var(--panel2); border:1px solid var(--border); color:var(--text);
+    border-radius:7px; padding:8px 10px; font-size:13px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .progress-outer { background: var(--panel2); border-radius: 6px; height: 10px; overflow: hidden; margin: 10px 0; }
+  .progress-inner { background: linear-gradient(90deg, var(--accent), var(--accent2)); height: 100%; width: 0%; transition: width .2s; }
+  .stats { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 14px; }
+  .stat { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 16px; min-width: 130px; }
+  .stat .n { font-size: 20px; font-weight: 700; }
+  .stat .l { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .group { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 12px; overflow: hidden; }
+  .group-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--panel2); cursor: pointer; gap: 10px; }
+  .group-head:hover { background: #232838; }
+  .group-head .left { display:flex; align-items:center; gap: 8px; flex-wrap: wrap; }
+  .group-head .chevron { transition: transform .15s; color: var(--muted); font-size: 12px; }
+  .group.collapsed .chevron { transform: rotate(-90deg); }
+  .group.collapsed .group-body { display: none; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 600; }
+  .badge.exact { background: rgba(239,90,90,.15); color: var(--danger); }
+  .badge.similar { background: rgba(232,161,61,.18); color: var(--warn); }
+  .file-row { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-top: 1px solid var(--border); }
+  .file-row img.thumb, .file-row .vid-icon { cursor: pointer; }
+  .file-row img.thumb { width: 44px; height: 44px; object-fit: cover; border-radius: 5px; background: #000; }
+  .file-row .vid-icon { width: 44px; height: 44px; border-radius: 5px; background: #000; display:flex; align-items:center; justify-content:center; font-size: 18px; }
+  .file-info { flex: 1; min-width: 0; }
+  .file-info .path { font-size: 12.5px; word-break: break-all; }
+  .file-info .meta { font-size: 11px; color: var(--muted); }
+  .tag-first { font-size: 10px; color: var(--ok); border: 1px solid var(--ok); border-radius: 10px; padding: 1px 6px; margin-left: 6px; }
+  .tag-junk { font-size: 10px; color: var(--warn); border: 1px solid var(--warn); border-radius: 10px; padding: 1px 6px; margin-left: 6px; text-transform: capitalize; }
+  .tag-moved { font-size: 10px; color: var(--muted); border: 1px solid var(--muted); border-radius: 10px; padding: 1px 6px; margin-left: 6px; }
+  .tag-status { font-size: 10px; font-weight: 700; text-transform: uppercase; border-radius: 10px; padding: 1px 8px; margin-left: 10px; }
+  .tag-status.moved { color: #04120a; background: var(--ok); }
+  .tag-status.deleted { color: #fff; background: var(--danger); }
+  .file-row.moved { opacity: .5; }
+  .oplog { margin-top: 10px; background: #0b0d12; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; line-height: 1.5; color: var(--muted);
+    max-height: 190px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; }
+  .oplog:empty { display: none; }
+  .filterbar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+  .filter-btn { font-size: 11.5px; padding: 4px 10px; border-radius: 14px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; }
+  .filter-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .filter-btn .cnt { opacity: .7; margin-left: 4px; }
+  .revert-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    background: rgba(90,150,239,.12); border: 1px solid rgba(90,150,239,.35); border-radius: 8px;
+    padding: 10px 14px; margin-bottom: 14px; font-size: 13px; }
+  .rmgr-item { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+  .rmgr-item .top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .rmgr-item .dest { font-size: 13px; word-break: break-all; }
+  .rmgr-item .sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .rmgr-item .preview { font-size: 11px; color: var(--muted); margin-top: 8px; word-break: break-all; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .org-plan { margin-top: 12px; max-height: 400px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; }
+  .org-year { font-weight: 700; font-size: 13px; margin: 12px 0 4px; }
+  .org-year:first-child { margin-top: 2px; }
+  .org-folder { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; padding: 3px 0 3px 16px; }
+  .org-folder .name { word-break: break-all; }
+  .org-folder .cnt { color: var(--muted); white-space: nowrap; }
+  .org-apply-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 12px; }
+  .fix-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    margin: 12px 0 8px; padding: 10px 12px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; }
+  .fix-toolbar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .fix-kinds { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .fix-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .fix-list .file-row:first-child { border-top: none; }
+  .fix-issue { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+  .fix-issue b { color: var(--text); font-weight: 600; }
+  .fix-issue .old { text-decoration: line-through; opacity: .8; }
+  .fix-issue .new { color: var(--ok); }
+  .fix-issue .kind { display: inline-block; min-width: 68px; color: var(--warn); font-weight: 600; }
+  .file-row.fixed { opacity: .55; }
+  .tag-status.fixed { color: #04120a; background: var(--ok); }
+  .notes-box { margin-top: 14px; border: 1px dashed var(--border); border-radius: 8px; padding: 8px 12px; font-size: 12px; }
+  .notes-box summary { cursor: pointer; color: var(--muted); font-weight: 600; }
+  .notes-box ul { margin: 8px 0 2px 0; padding-left: 18px; color: var(--muted); }
+  .notes-box li { margin: 4px 0; }
+  .filter-btn.future { opacity: .5; cursor: not-allowed; border-style: dashed; }
+  .filter-btn.future .cnt { font-style: italic; text-transform: uppercase; font-size: 9px; letter-spacing: .5px; }
+  #resultsSection, #progressSection { display: none; }
+  .actionbar { position: fixed; bottom: 0; left: 0; right: 0; background: var(--panel); border-top: 1px solid var(--border);
+    padding: 12px 20px; display: none; justify-content: center; z-index: 20; }
+  .actionbar .inner { max-width: 980px; width: 100%; display: flex; justify-content: space-between; align-items: center; }
+  .warn-box { background: rgba(232,161,61,.1); border: 1px solid rgba(232,161,61,.3); color: var(--warn); border-radius: 8px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 14px; }
+  .tab { padding: 7px 14px; border-radius: 7px; font-size: 13px; background: var(--panel2); border: 1px solid var(--border); color: var(--muted); }
+  .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .empty { color: var(--muted); font-size: 13px; padding: 20px; text-align: center; }
+  .pager { display: flex; justify-content: center; align-items: center; gap: 14px; padding: 16px 0 4px; }
+  #groupsExact, #groupsSimilar { min-height: 200px; }
+  #groupsExact .group:last-child, #groupsSimilar .group:last-child { margin-bottom: 0; }
+  .cache-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); }
+  .cache-item:first-child { border-top: none; }
+  .cache-item input[type=checkbox] { margin-top: 3px; }
+  .cache-item .cache-body { flex: 1; min-width: 0; }
+  .cache-item .cache-folders { font-size: 12.5px; word-break: break-all; }
+  .cache-item .cache-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .cache-item .cache-path { font-size: 10.5px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+
+  .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.7); display: none;
+    align-items: center; justify-content: center; z-index: 50; padding: 30px; }
+  .modal-overlay.open { display: flex; }
+  .modal-box { background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    max-width: 1100px; width: 100%; max-height: 90vh; overflow-y: auto; padding: 20px; }
+  .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+  .modal-head h3 { margin: 0; font-size: 15px; }
+  .modal-close { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; width: 30px; height: 30px; font-size: 16px; }
+  .modal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+  .modal-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 10px; }
+  .modal-card img { width: 100%; height: 220px; object-fit: contain; background: #000; border-radius: 6px; display:block; }
+  .modal-card .vid-icon-lg { width: 100%; height: 220px; border-radius: 6px; background: #000; display:flex;
+    align-items:center; justify-content:center; font-size: 40px; }
+  .modal-card .cmp-video { width: 100%; max-height: 300px; background: #000; border-radius: 6px; display: block; }
+  .lightbox { position: fixed; inset: 0; background: rgba(0,0,0,.93); display: none; align-items: center;
+    justify-content: center; z-index: 100; padding: 24px; overflow: hidden; }
+  .lightbox.open { display: flex; }
+  .lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center;
+    cursor: grab; user-select: none; -webkit-user-drag: none; }
+  .lightbox img.grabbing { cursor: grabbing; }
+  .lb-controls { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px;
+    align-items: center; background: rgba(0,0,0,.65); border: 1px solid var(--border); border-radius: 22px; padding: 6px 12px; }
+  .lb-controls button { background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; min-width: 30px; height: 28px; font-size: 14px; padding: 0 8px; cursor: pointer; }
+  .lb-controls .lb-hint { color: var(--muted); font-size: 11px; margin-left: 6px; }
+  .modal-card .m-path { font-size: 11.5px; word-break: break-all; margin-top: 8px; }
+  .modal-card .m-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
+  .modal-card.is-keep { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+  .modal-card .m-keep { display: inline-block; background: var(--ok); color: #04120a; font-size: 11px;
+    font-weight: 700; border-radius: 6px; padding: 2px 8px; margin-top: 8px; }
+  .modal-card label { display:flex; align-items:center; gap:6px; font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Duplicate &amp; Similar Image Finder</h1>
+  <p>Scans local and external drives for exact duplicate images (and, optionally, exact duplicate videos) plus visually similar photos. Everything runs locally &mdash; nothing leaves this machine.</p>
+</header>
+
+<div class="wrap">
+
+  <div class="revert-banner" id="revertBanner" style="display:none;">
+    <span id="revertBannerText"></span>
+    <button class="btn secondary btn-sm" id="revertManageBtn">Review &amp; revert&hellip;</button>
+  </div>
+
+  {% if not pillow_available or not imagehash_available %}
+  <div class="warn-box">
+    Missing Python packages detected ({% if not pillow_available %}Pillow{% endif %}{% if not pillow_available and not imagehash_available %}, {% endif %}{% if not imagehash_available %}imagehash{% endif %}).
+    Run <code>pip install -r requirements.txt</code> and restart the app. Similar-image detection and thumbnails need these.
+  </div>
+  {% endif %}
+
+  <div class="card" id="folderCard">
+    <h2>1. Folders to scan</h2>
+    <div class="chips" id="selectedChips"></div>
+
+    <div class="row">
+      <input type="text" id="pathInput" placeholder="Paste/type a full folder path, e.g. /Volumes/Backup/Photos" style="flex:1; min-width:260px;">
+      <button class="btn secondary btn-sm" id="addPathBtn">Add path</button>
+      <button class="btn secondary btn-sm" id="browseBtn">Browse&hellip;</button>
+    </div>
+    <p class="muted" id="pathInputMsg" style="min-height:16px;"></p>
+  </div>
+
+  <div class="card" id="optionsCard">
+    <h2>2. Options</h2>
+
+    <label class="opt"><input type="checkbox" id="optPhotosOnly" checked> Only scan actual photos &mdash; skip icons, UI graphics, and cached thumbnails</label>
+    <p class="muted" style="margin-left:26px;">Filters out small images (app icons, favicons, sprites, thumbnails) and skips known non-photo folders (node_modules, AppData, Program Files, caches, etc.), so results only show your real pictures.</p>
+
+    <hr style="border-color: var(--border); margin: 16px 0;">
+
+    <label class="opt"><input type="checkbox" id="optSimilar" checked> Also detect visually similar (not just byte-identical) photos</label>
+    <div class="row" style="margin-left:26px;">
+      <span class="muted">Sensitivity:</span>
+      <input type="range" id="threshold" min="0" max="15" value="5">
+      <span class="muted" id="thresholdLabel">5 &mdash; moderate</span>
+    </div>
+    <p class="muted" style="margin-left:26px; margin-top:2px;" id="thresholdExplain"></p>
+
+    <hr style="border-color: var(--border); margin: 16px 0;">
+
+    <label class="opt"><input type="checkbox" id="optVideos"> Scan videos too (exact duplicates only)</label>
+    <p class="muted" style="margin-left:26px;">Finds videos that are byte-for-byte identical (e.g. the same clip copied or downloaded twice). It does <em>not</em> yet detect the same footage saved at a different resolution/quality, or trimmed/re-edited versions &mdash; that kind of "similar video" detection isn't built yet.</p>
+  </div>
+
+  <div class="card" id="cacheCard" style="display:none;">
+    <h2>Cached scans <span class="muted" style="font-weight:normal;">(optional warm-start)</span></h2>
+    <p class="muted">Each scan's file hashes are saved to their own cache file so a rescan of the same folders is fast automatically. If this scan overlaps with folders you scanned before under a different combination, check any of those below to reuse their hashes too.</p>
+    <div id="cacheList"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <button class="btn" id="scanBtn" disabled>Start Scan</button>
+      <span class="muted" id="rootCount">No folders selected</span>
+    </div>
+  </div>
+
+  <div class="card" id="organizeCard">
+    <h2>Organize into folders <span class="muted" style="font-weight:normal;">(by date &amp; event)</span></h2>
+    <p class="muted">Sorts the selected folders' photos &amp; videos into <b>Year&nbsp;\&nbsp;YYYY-MM Event</b> using each file's capture date (EXIF &rarr; filename &rarr; modified date) and an event/location name taken from its current folder. Preview first; files are <b>moved</b> and can be reverted.</p>
+    <div class="row" style="margin-top:8px;">
+      <input type="text" id="organizeTarget" placeholder="Target folder, e.g. D:\Organized" value="D:\Organized" style="flex:1; min-width:240px;">
+      <button class="btn secondary btn-sm" id="organizeBrowseBtn">Browse&hellip;</button>
+      <button class="btn btn-sm" id="organizePreviewBtn">Preview plan</button>
+    </div>
+    <p class="muted" id="organizeMsg" style="min-height:16px; margin-top:8px;"></p>
+    <div id="organizePlan"></div>
+  </div>
+
+  <div class="card" id="fixCard">
+    <h2>Fix dates &amp; names <span class="muted" style="font-weight:normal;">(photos &amp; videos)</span></h2>
+    <p class="muted">Finds photos and videos in the folders above whose <b>modified / created date</b> or <b>name</b> doesn't match when they were actually taken &mdash; common after copying to another drive, downloading, or a Google Takeout export. The original date comes from the photo's EXIF, the video's own metadata, a Google Takeout <code>.json</code>, or a date in the name. Only the file's dates and name change; the photo or video itself is never rewritten, and every fix can be undone.</p>
+    <label class="opt"><input type="checkbox" id="fixChkDates" checked> File dates (modified &amp; created) that don't match the original date</label>
+    <label class="opt"><input type="checkbox" id="fixChkNames" checked> Names with a date that doesn't match the original date (e.g. <code>IMG_20200101_101010.jpg</code> taken in 2019)</label>
+    <label class="opt"><input type="checkbox" id="fixChkExt" checked> Extensions that don't match the real file type (e.g. a HEIC or PNG named <code>.jpg</code>)</label>
+    <label class="opt"><input type="checkbox" id="fixChkUndated"> Also give date names to files with no date in their name (e.g. <code>DSC_1234.jpg</code>)</label>
+    <p class="muted" style="margin-left:26px;">New names look like <code>20190512_123456.jpg</code>. Photos and videos from <b>iPhone</b> (including HEIC) and <b>Samsung</b> phones keep the names the phone gave them &mdash; only their dates are fixed.</p>
+    <div class="row" style="margin-top:8px;">
+      <button class="btn btn-sm" id="fixCheckBtn">Check files</button>
+      <button class="btn secondary btn-sm" id="fixUndoBtn" style="display:none;">Undo last fix</button>
+    </div>
+    <p class="muted" id="fixMsg" style="min-height:16px; margin-top:8px;"></p>
+    <div id="fixResults"></div>
+  </div>
+
+  <div class="card" id="progressSection">
+    <h2 id="progressTitle">Scanning&hellip;</h2>
+    <div class="progress-outer"><div class="progress-inner" id="progressBar"></div></div>
+    <div class="row" style="justify-content: space-between;">
+      <span class="muted" id="progressText">&nbsp;</span>
+      <button class="btn secondary btn-sm" id="cancelBtn">Cancel</button>
+    </div>
+    <p class="muted" id="currentFile" style="word-break: break-all;">&nbsp;</p>
+    <pre class="oplog" id="scanLog"></pre>
+  </div>
+
+  <div id="resultsSection">
+    <div class="card">
+      <div class="stats" id="statsRow"></div>
+      <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
+        <div class="tabs">
+          <button class="tab active" data-tab="exact">Exact duplicates</button>
+          <button class="tab" data-tab="similar">Similar images</button>
+        </div>
+        <div class="row">
+          <button class="btn secondary btn-sm" id="selectAllBtn">Select all but oldest</button>
+          <button class="btn secondary btn-sm" id="revertBtn" style="display:none;">Revert last move</button>
+          <button class="btn secondary btn-sm" id="rescanBtn">New scan</button>
+        </div>
+      </div>
+      <div class="filterbar" id="filterBar"></div>
+      <details class="notes-box">
+        <summary>Notes &amp; planned features</summary>
+        <ul>
+          <li><b>Pets</b> and <b>Locations</b> filters &mdash; planned; need image-recognition (a vision model).</li>
+          <li><b>Documents</b> filter &mdash; planned; the scanner currently indexes photos &amp; videos only.</li>
+          <li><b>Similar videos</b> &mdash; not supported yet; would need video frame analysis (ffmpeg/OpenCV). Exact-duplicate videos <em>are</em> found.</li>
+          <li><b>Best-photo quality</b> (open eyes, sharp faces, good expression) &mdash; planned; "best" currently means highest resolution &amp; largest file. Real quality scoring needs a vision model.</li>
+          <li><b>External drive letters</b> &mdash; if a drive comes back as a different letter (D:&rarr;E:), scans and reverts are auto-remapped by volume (for scans made in this version onward).</li>
+        </ul>
+      </details>
+    </div>
+    <div id="groupsExact"></div>
+    <div id="groupsSimilar" style="display:none;"></div>
+  </div>
+
+</div>
+
+<div class="actionbar" id="actionbar">
+  <div class="inner">
+    <span class="muted" id="selInfo">0 selected</span>
+    <div class="row">
+      <button class="btn secondary" id="deselectAllBtn">Deselect all</button>
+      <button class="btn secondary" id="moveBtn">Move Selected&hellip;</button>
+      <button class="btn danger" id="deleteBtn">Delete Selected&hellip;</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="moveModalOverlay">
+  <div class="modal-box" style="max-width:520px;">
+    <div class="modal-head">
+      <h3>Move selected files</h3>
+      <button class="modal-close" id="moveModalCloseBtn">&times;</button>
+    </div>
+    <p class="muted" id="moveModalCount"></p>
+    <div class="row">
+      <input type="text" id="moveDestInput" placeholder="Destination folder path" style="flex:1; min-width:220px;">
+      <button class="btn secondary btn-sm" id="moveBrowseBtn">Browse&hellip;</button>
+    </div>
+    <p class="muted" id="moveModalMsg" style="min-height:16px;"></p>
+    <div class="row" style="justify-content:flex-end; margin-top:14px;">
+      <button class="btn secondary btn-sm" id="moveCancelBtn">Cancel</button>
+      <button class="btn btn-sm" id="moveConfirmBtn">Move Files</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="deleteModalOverlay">
+  <div class="modal-box" style="max-width:520px;">
+    <div class="modal-head">
+      <h3>Delete selected files</h3>
+      <button class="modal-close" id="deleteModalCloseBtn">&times;</button>
+    </div>
+    <p class="muted" id="deleteModalSummary"></p>
+    <p class="muted" id="deleteModalList" style="max-height:160px; overflow-y:auto; word-break:break-all; font-size:12px;"></p>
+    <p id="deleteModalWarn" style="display:none; color:var(--danger); font-weight:600; font-size:12.5px; word-break:break-word;"></p>
+    <p style="color:var(--danger); font-size:12.5px; margin-top:10px;">This cannot be undone &mdash; files are removed from disk, not sent to trash.</p>
+    <div class="row" style="justify-content:flex-end; margin-top:14px;">
+      <button class="btn secondary btn-sm" id="deleteCancelBtn">Cancel</button>
+      <button class="btn danger btn-sm" id="deleteConfirmBtn">Delete Files</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="cacheDeleteModalOverlay">
+  <div class="modal-box" style="max-width:460px;">
+    <div class="modal-head">
+      <h3>Delete this cached scan?</h3>
+      <button class="modal-close" id="cacheDeleteModalCloseBtn">&times;</button>
+    </div>
+    <p class="muted" id="cacheDeleteModalSummary"></p>
+    <p class="muted">This only removes the saved hashes for these folders &mdash; your actual photos and videos are untouched. The next scan of these folders just rebuilds the cache (a bit slower that one time).</p>
+    <div class="row" style="justify-content:flex-end; margin-top:14px;">
+      <button class="btn secondary btn-sm" id="cacheDeleteCancelBtn">Cancel</button>
+      <button class="btn danger btn-sm" id="cacheDeleteConfirmBtn">Delete Cache</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="revertModalOverlay">
+  <div class="modal-box" style="max-width:520px;">
+    <div class="modal-head">
+      <h3>Revert last move</h3>
+      <button class="modal-close" id="revertModalCloseBtn">&times;</button>
+    </div>
+    <p class="muted" id="revertModalSummary"></p>
+    <p class="muted" id="revertModalList" style="max-height:160px; overflow-y:auto; word-break:break-all; font-size:12px;"></p>
+    <p class="muted" id="revertModalMsg" style="min-height:16px;"></p>
+    <div class="row" style="justify-content:flex-end; margin-top:14px;">
+      <button class="btn secondary btn-sm" id="revertCancelBtn">Cancel</button>
+      <button class="btn btn-sm" id="revertConfirmBtn">Move files back</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="deleteFinalOverlay">
+  <div class="modal-box" style="max-width:460px;">
+    <div class="modal-head">
+      <h3 style="color:var(--danger);">Final warning</h3>
+      <button class="modal-close" id="deleteFinalCloseBtn">&times;</button>
+    </div>
+    <p id="deleteFinalSummary" style="font-size:13px;"></p>
+    <p id="deleteFinalWarn" style="display:none; color:var(--danger); font-weight:600; font-size:12.5px; word-break:break-word;"></p>
+    <p style="color:var(--danger); font-size:12.5px;">This permanently deletes the files and <b>cannot be undone</b>. Tip: &ldquo;Move Selected&rdquo; instead is reversible via &ldquo;Revert last move&rdquo;.</p>
+    <div class="row" style="justify-content:flex-end; margin-top:14px;">
+      <button class="btn secondary btn-sm" id="deleteFinalCancelBtn">Cancel</button>
+      <button class="btn danger btn-sm" id="deleteFinalConfirmBtn">Yes, delete permanently</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="opModalOverlay">
+  <div class="modal-box" style="max-width:620px;">
+    <div class="modal-head">
+      <h3 id="opModalTitle">Working&hellip;</h3>
+      <button class="modal-close" id="opModalCloseBtn" style="display:none;">&times;</button>
+    </div>
+    <div class="progress-outer"><div class="progress-inner" id="opProgressBar"></div></div>
+    <div class="row" style="justify-content:space-between; margin-top:6px;">
+      <span class="muted" id="opProgressText">&nbsp;</span>
+      <button class="btn secondary btn-sm" id="opCancelBtn">Cancel</button>
+    </div>
+    <pre class="oplog" id="opLog"></pre>
+    <div class="row" style="justify-content:flex-end; margin-top:8px;">
+      <button class="btn btn-sm" id="opDoneBtn" style="display:none;">Done</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="revertMgrOverlay">
+  <div class="modal-box" style="max-width:720px;">
+    <div class="modal-head">
+      <h3>Moved files &mdash; revert to original locations</h3>
+      <button class="modal-close" id="revertMgrCloseBtn">&times;</button>
+    </div>
+    <p class="muted" style="font-size:12.5px;">
+      Each move batch below sits in a destination folder. Reverting moves the files back to
+      their exact original paths &mdash; missing folders are recreated automatically.
+    </p>
+    <div class="row" style="justify-content:space-between; align-items:center; margin:8px 0;">
+      <span class="muted" id="revertMgrSummary"></span>
+      <button class="btn secondary btn-sm" id="revertAllBtn">Revert all</button>
+    </div>
+    <div id="revertMgrList"></div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="modalOverlay">
+  <div class="modal-box" id="modalBox">
+    <div class="modal-head">
+      <h3 id="modalTitle">Compare</h3>
+      <button class="modal-close" id="modalCloseBtn">&times;</button>
+    </div>
+    <div class="modal-grid" id="modalGrid"></div>
+  </div>
+</div>
+
+<div class="lightbox" id="lightbox">
+  <img id="lightboxImg" src="" alt="" draggable="false">
+  <div class="lb-controls">
+    <button id="lbZoomOut" title="Zoom out">&minus;</button>
+    <button id="lbZoomReset" title="Reset zoom">Reset</button>
+    <button id="lbZoomIn" title="Zoom in">+</button>
+    <span class="lb-hint">scroll to zoom · drag to pan · Esc to close</span>
+  </div>
+</div>
+
+<script>
+const state = {
+  roots: [],
+  jobId: null,
+  pollTimer: null,
+  result: null,
+  selected: new Set(),
+  page: { exact: 1, similar: 1 },
+  rendered: { exact: 0, similar: 0 },
+  caches: [],
+  moveDest: '',                           // filled from /api/move_log (last or default destination)
+  moved: new Set(),                       // paths moved this session (greyed, revertable)
+  deleted: new Set(),                     // paths deleted this session (greyed, gone)
+  filter: 'all',
+  viewGroups: { exact: [], similar: [] }, // groups after the active filter
+  opJobId: null, opPoll: null, opPaths: null, opKind: null,
+};
+
+const GROUPS_PER_PAGE = 20;
+
+function humanSize(n) {
+  const units = ['B','KB','MB','GB','TB'];
+  let i = 0;
+  n = Number(n);
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i===0?0:1) + units[i];
+}
+
+// Thousands separators, e.g. 110253 -> "110,253".
+function fmtNum(n) { return Number(n || 0).toLocaleString('en-US'); }
+
+// File and folder names can legally contain <, >, & and quotes on macOS and
+// Linux. Anything from the disk that goes into innerHTML must be escaped, or a
+// file named like an HTML tag would run script inside this app - which can
+// delete files.
+function escapeHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, ch => (
+    {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+}
+
+function normalizePath(p) {
+  if (!p) return p;
+  p = p.trim();
+  // Keep the separator on a bare drive root: on Windows "E:" means "the
+  // current folder on drive E", not the whole drive like "E:\" does.
+  if (/^[A-Za-z]:[\/\\]+$/.test(p)) return p.slice(0, 2) + '\\';
+  if (p.length > 1) p = p.replace(/[\/\\]+$/, '');
+  return p;
+}
+
+// A modified-time is only trustworthy if it's a real date. exFAT/FAT drives
+// stamp files with no known date as 1980-01-01 (and missing EXIF shows as
+// ~1899 in photo viewers) - both are placeholders, not real ages. Treat
+// anything before 2000-01-01 as "unknown" so a copy with a real date wins.
+const VALID_DATE_EPOCH = 946684800; // 2000-01-01 UTC
+function isRealDate(mtime) { return Number(mtime) >= VALID_DATE_EPOCH; }
+
+// --- Filename convention detection ---------------------------------------
+// "Clean" names look like real camera/phone files; "junk" names (temp
+// copies, hidden files, generic or random gibberish) are never auto-kept
+// OR auto-selected - they're surfaced for manual review instead.
+const CAMERA_NAME_PATTERNS = [
+  /^img[_-]?\d/i,                 // IMG_1234 (iPhone / Android)
+  /^dsc[nf]?[_-]?\d/i,            // DSC01234 / DSCF1234 (Sony, Fuji, ...)
+  /^(gopr|gx|gh|g[0-9])\d/i,      // GoPro GOPR1234 / GX010001 / G0011554
+  /^pxl_\d/i,                     // Google Pixel PXL_20230101...
+  /^vid[_-]?\d/i,                 // VID_20230101...
+  /^(mvimg|mov)[_-]?\d/i,         // motion photos
+  /^(ins_|lrv_|li_|pro_)/i,       // Insta360 / action cams
+  /^\d{8}[_-]\d{6}/,              // 20191009_034028 (Samsung / Android)
+  /^\d{4}[-_]\d{2}[-_]\d{2}/,     // 2023-04-17 / 2023_04_17
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, // iPhone GUID
+  /^(screenshot|screen shot|photo_|pano|burst|signal-|whatsapp)/i,
+];
+const JUNK_NAME_PATTERNS = [
+  { tag: 'temp',    re: /(^|[^a-z])te?mp([^a-z]|$)|tmpmovie/i },
+  { tag: 'copy',    re: /(^|[^a-z])copy([^a-z]|$)|copy of|\bduplicate\b/i },
+  { tag: 'generic', re: /untitled|new file|^image[ _-]?\d*$|^photo[ _-]?\d*$/i },
+];
+function baseName(p) { return String(p).split(/[\\/]/).pop(); }
+function junkReason(path) {
+  const bn = baseName(path);
+  if (bn.startsWith('.') || bn.includes('~$')) return 'hidden';
+  const stem = bn.replace(/\.[^.]+$/, '');
+  for (const j of JUNK_NAME_PATTERNS) if (j.re.test(stem)) return j.tag;
+  // "random-looking": not a known camera name, long, letters but almost no
+  // vowels (GUIDs are excluded because they match a camera pattern above).
+  if (!CAMERA_NAME_PATTERNS.some(re => re.test(stem))) {
+    const letters = (stem.match(/[a-z]/gi) || []).length;
+    const vowels = (stem.match(/[aeiou]/gi) || []).length;
+    if (stem.length >= 12 && letters >= 8 && vowels / Math.max(letters, 1) < 0.15) return 'random';
+  }
+  return null;
+}
+function isCleanName(path) { return junkReason(path) === null; }
+
+// Index of the file to KEEP in a duplicate group. Preference order:
+//   1. real date AND clean filename, oldest   2. real date, oldest
+//   3. clean filename, oldest                 4. oldest overall
+function keepIndex(files) {
+  const oldestWhere = (pred) => {
+    let best = -1;
+    for (let i = 0; i < files.length; i++) {
+      if (!pred(files[i])) continue;
+      if (best === -1 || Number(files[i].mtime) < Number(files[best].mtime)) best = i;
+    }
+    return best;
+  };
+  let b = oldestWhere(f => isRealDate(f.mtime) && isCleanName(f.path));
+  if (b !== -1) return b;
+  b = oldestWhere(f => isRealDate(f.mtime));
+  if (b !== -1) return b;
+  b = oldestWhere(f => isCleanName(f.path));
+  if (b !== -1) return b;
+  return oldestWhere(() => true);
+}
+
+// True if `child` is `parent` itself or lives inside it.
+function isSubPath(parent, child) {
+  let pa = parent.replace(/\\/g, '/');
+  let ch = child.replace(/\\/g, '/');
+  // Windows paths (drive letter) are case-insensitive: E:\Photos == e:\photos
+  if (/^[A-Za-z]:/.test(pa) && /^[A-Za-z]:/.test(ch)) { pa = pa.toLowerCase(); ch = ch.toLowerCase(); }
+  pa = pa.replace(/\/+$/, '');
+  ch = ch.replace(/\/+$/, '');
+  if (pa === ch) return true;
+  if (pa === '') return ch.startsWith('/');   // filesystem root "/"
+  return ch.startsWith(pa + '/');
+}
+
+// Adds a folder to the scan list, automatically removing/skipping overlap:
+// - if it's already covered by a folder already in the list, it's skipped.
+// - if it's a parent of folder(s) already in the list, those are dropped
+//   since scanning the parent now covers them (avoids double-scanning).
+function addRoot(rawPath) {
+  const path = normalizePath(rawPath);
+  if (!path) return {status: 'invalid'};
+  if (state.roots.some(r => r === path || (isSubPath(r, path) && isSubPath(path, r)))) {
+    return {status: 'duplicate'};
+  }
+
+  const coveringRoot = state.roots.find(r => isSubPath(r, path));
+  if (coveringRoot) {
+    return {status: 'covered', by: coveringRoot};
+  }
+
+  const redundant = state.roots.filter(r => isSubPath(path, r));
+  if (redundant.length) {
+    state.roots = state.roots.filter(r => !redundant.includes(r));
+  }
+
+  state.roots.push(path);
+  renderChips();
+  return {status: 'added', replaced: redundant};
+}
+
+function removeRoot(path) {
+  state.roots = state.roots.filter(r => r !== path);
+  renderChips();
+}
+
+function describeAddResult(path, result) {
+  if (result.status === 'covered') {
+    return {text: `Already covered by ${escapeHtml(result.by)} &mdash; not added again.`, color: 'var(--warn)'};
+  }
+  if (result.status === 'duplicate') {
+    return {text: `Already in the list: ${escapeHtml(path)}`, color: 'var(--warn)'};
+  }
+  if (result.status === 'added') {
+    if (result.replaced.length) {
+      return {
+        text: `Added ${escapeHtml(path)} (replaced ${result.replaced.length} folder(s) already inside it: ${escapeHtml(result.replaced.join(', '))})`,
+        color: 'var(--ok)',
+      };
+    }
+    return {text: `Added ${escapeHtml(path)}`, color: 'var(--ok)'};
+  }
+  return {text: '', color: 'var(--muted)'};
+}
+
+function renderChips() {
+  const chips = document.getElementById('selectedChips');
+  chips.innerHTML = '';
+  if (state.roots.length === 0) {
+    chips.innerHTML = '<div class="empty-chips">No folders selected yet &mdash; add one below.</div>';
+  } else {
+    state.roots.forEach(r => {
+      const chip = document.createElement('div');
+      chip.className = 'chip';
+      const label = document.createElement('span');
+      label.textContent = r;
+      chip.appendChild(label);
+      const btn = document.createElement('button');
+      btn.textContent = '✕';
+      btn.title = 'Remove';
+      btn.onclick = () => removeRoot(r);
+      chip.appendChild(btn);
+      chips.appendChild(chip);
+    });
+  }
+  updateScanReadiness();
+}
+
+// Returns the union of stored roots for the given cached-scan ids (used to
+// let a checked cache stand in for "Folders to scan" when rescanning).
+function rootsFromCacheIds(ids) {
+  const set = new Set();
+  (state.caches || []).forEach(c => {
+    if (ids.includes(c.id)) (c.roots || []).forEach(r => set.add(r));
+  });
+  return Array.from(set);
+}
+
+// Enables Start Scan either from manually-added folders, or - if none are
+// added - from whichever cached scan(s) are checked below, so you can
+// rescan a folder set you've scanned before just by checking its cache.
+function updateScanReadiness() {
+  const scanBtn = document.getElementById('scanBtn');
+  const rootCount = document.getElementById('rootCount');
+  if (state.roots.length > 0) {
+    scanBtn.disabled = false;
+    rootCount.textContent = state.roots.length + ' folder(s) selected';
+    return;
+  }
+  const checkedIds = selectedExtraCacheIds();
+  const cachedRoots = rootsFromCacheIds(checkedIds);
+  if (cachedRoots.length > 0) {
+    scanBtn.disabled = false;
+    rootCount.textContent = `Rescanning ${cachedRoots.length} folder(s) from checked cached scan(s)`;
+  } else {
+    scanBtn.disabled = true;
+    rootCount.textContent = 'No folders selected';
+  }
+}
+
+function showPathMsg(path, result) {
+  const msg = document.getElementById('pathInputMsg');
+  const d = describeAddResult(path, result);
+  msg.innerHTML = d.text;
+  msg.style.color = d.color;
+}
+
+async function addPathFromInput() {
+  const input = document.getElementById('pathInput');
+  const msg = document.getElementById('pathInputMsg');
+  const path = normalizePath(input.value);
+  if (!path) return;
+
+  msg.textContent = 'Checking…';
+  msg.style.color = 'var(--muted)';
+  try {
+    const res = await fetch('/api/validate_folder?path=' + encodeURIComponent(path));
+    const data = await res.json();
+    if (data.error) {
+      msg.textContent = data.error + ': ' + path;
+      msg.style.color = 'var(--danger)';
+      return;
+    }
+    const result = addRoot(path);
+    showPathMsg(path, result);
+    if (result.status === 'added') input.value = '';
+  } catch (e) {
+    msg.textContent = 'Could not reach the app to validate this path.';
+    msg.style.color = 'var(--danger)';
+  }
+}
+document.getElementById('addPathBtn').addEventListener('click', addPathFromInput);
+document.getElementById('pathInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') addPathFromInput();
+});
+
+document.getElementById('browseBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('pathInputMsg');
+  const btn = document.getElementById('browseBtn');
+  btn.disabled = true;
+  msg.textContent = 'Opening system folder picker… (Cmd/Ctrl-click to select multiple)';
+  msg.style.color = 'var(--muted)';
+  try {
+    const res = await fetch('/api/pick_folders', {method: 'POST'});
+    const data = await res.json();
+    btn.disabled = false;
+    if (data.error) {
+      msg.textContent = data.error;
+      msg.style.color = 'var(--danger)';
+      return;
+    }
+    const paths = data.paths || [];
+    if (paths.length === 0) {
+      msg.textContent = 'No folder selected.';
+      msg.style.color = 'var(--muted)';
+      return;
+    }
+    const results = paths.map(p => ({path: p, result: addRoot(p)}));
+    if (results.length === 1) {
+      showPathMsg(results[0].path, results[0].result);
+    } else {
+      const addedCount = results.filter(r => r.result.status === 'added').length;
+      msg.textContent = `Added ${addedCount} of ${results.length} selected folder(s) (others were duplicates or already covered).`;
+      msg.style.color = 'var(--ok)';
+    }
+  } catch (e) {
+    btn.disabled = false;
+    msg.textContent = 'Could not open the folder picker.';
+    msg.style.color = 'var(--danger)';
+  }
+});
+
+const THRESHOLD_LEVELS = [
+  {max: 1, label: 'strictest', explain: 'Only near pixel-for-pixel matches: the same photo re-saved or slightly recompressed. Safest, but misses resized/cropped copies.'},
+  {max: 4, label: 'strict', explain: 'Catches resized or recompressed copies of the same photo. Very low chance of grouping two different photos together.'},
+  {max: 7, label: 'moderate', explain: 'Catches resized, recompressed, lightly cropped, or filtered copies of the same photo. Good default for typical photo libraries.'},
+  {max: 10, label: 'loose', explain: 'Also catches more heavily cropped/edited versions or different photos of a near-identical scene (e.g. two shots taken seconds apart). Some unrelated photos may start getting grouped together.'},
+  {max: 15, label: 'loosest', explain: 'Matches very approximately. Expect more false positives — always review a "similar" group before deleting anything.'},
+];
+function describeThreshold(v) {
+  return THRESHOLD_LEVELS.find(l => v <= l.max) || THRESHOLD_LEVELS[THRESHOLD_LEVELS.length - 1];
+}
+function updateThresholdLabel(v) {
+  const level = describeThreshold(v);
+  document.getElementById('thresholdLabel').textContent = v + ' — ' + level.label;
+  document.getElementById('thresholdExplain').textContent = level.explain;
+}
+document.getElementById('threshold').addEventListener('input', (e) => {
+  updateThresholdLabel(Number(e.target.value));
+});
+updateThresholdLabel(Number(document.getElementById('threshold').value));
+
+// --- Cached scans (per-scan hash cache picker) ----------------------------
+
+function timeAgo(ts) {
+  if (!ts) return '';
+  const secs = Math.max(0, (Date.now() / 1000) - ts);
+  if (secs < 60) return 'just now';
+  if (secs < 3600) return Math.floor(secs / 60) + ' min ago';
+  if (secs < 86400) return Math.floor(secs / 3600) + ' hr ago';
+  return Math.floor(secs / 86400) + ' day(s) ago';
+}
+
+async function refreshCacheList() {
+  const card = document.getElementById('cacheCard');
+  const list = document.getElementById('cacheList');
+  try {
+    const res = await fetch('/api/cache/list');
+    const data = await res.json();
+    const caches = data.caches || [];
+    state.caches = caches;
+    if (caches.length === 0) {
+      card.style.display = 'none';
+      updateScanReadiness();
+      return;
+    }
+    card.style.display = 'block';
+    list.innerHTML = '';
+    caches.forEach(c => {
+      const item = document.createElement('div');
+      item.className = 'cache-item';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset.cacheId = c.id;
+      cb.onchange = updateScanReadiness;
+      item.appendChild(cb);
+
+      const body = document.createElement('div');
+      body.className = 'cache-body';
+      const folders = document.createElement('div');
+      folders.className = 'cache-folders';
+      folders.textContent = (c.roots || []).join(', ') || '(unknown folders)';
+      body.appendChild(folders);
+
+      const meta = document.createElement('div');
+      meta.className = 'cache-meta';
+      let metaText = `${fmtNum(c.file_count || 0)} file(s) cached · updated ${timeAgo(c.updated)}`;
+      if (c.last_used && Math.abs(c.last_used - c.updated) > 1) {
+        metaText += ` · last used ${timeAgo(c.last_used)}`;
+      }
+      meta.textContent = metaText;
+      body.appendChild(meta);
+
+      const path = document.createElement('div');
+      path.className = 'cache-path';
+      path.textContent = c.path;
+      body.appendChild(path);
+
+      item.appendChild(body);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'btn secondary btn-sm';
+      delBtn.textContent = 'Delete';
+      delBtn.onclick = () => openCacheDeleteModal(c);
+      item.appendChild(delBtn);
+
+      list.appendChild(item);
+    });
+    updateScanReadiness();
+  } catch (e) {
+    card.style.display = 'none';
+    updateScanReadiness();
+  }
+}
+
+function selectedExtraCacheIds() {
+  return Array.from(document.querySelectorAll('#cacheList input[type=checkbox]:checked'))
+    .map(cb => cb.dataset.cacheId);
+}
+
+let cacheDeleteTargetId = null;
+
+function openCacheDeleteModal(c) {
+  cacheDeleteTargetId = c.id;
+  document.getElementById('cacheDeleteModalSummary').textContent =
+    `Folders: ${(c.roots || []).join(', ') || '(unknown)'} — ${c.file_count || 0} file(s) cached.`;
+  document.getElementById('cacheDeleteModalOverlay').classList.add('open');
+}
+function closeCacheDeleteModal() {
+  document.getElementById('cacheDeleteModalOverlay').classList.remove('open');
+  cacheDeleteTargetId = null;
+}
+document.getElementById('cacheDeleteModalCloseBtn').addEventListener('click', closeCacheDeleteModal);
+document.getElementById('cacheDeleteCancelBtn').addEventListener('click', closeCacheDeleteModal);
+document.getElementById('cacheDeleteModalOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'cacheDeleteModalOverlay') closeCacheDeleteModal();
+});
+document.getElementById('cacheDeleteConfirmBtn').addEventListener('click', async () => {
+  if (!cacheDeleteTargetId) { closeCacheDeleteModal(); return; }
+  let data = null;
+  try {
+    const res = await fetch('/api/cache/delete', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: [cacheDeleteTargetId]})
+    });
+    data = await res.json();
+  } catch (e) {
+    // network error - fall through, list refresh below shows current state
+  }
+  closeCacheDeleteModal();
+  refreshCacheList();
+  if (data && data.failed && data.failed.length) {
+    alert('Could not delete this cache:\n' + data.failed.map(f => f.error).join('\n'));
+  }
+});
+
+document.getElementById('scanBtn').addEventListener('click', startScan);
+document.getElementById('cancelBtn').addEventListener('click', cancelScan);
+document.getElementById('rescanBtn').addEventListener('click', () => location.reload());
+
+async function startScan() {
+  document.getElementById('resultsSection').style.display = 'none';
+  document.getElementById('progressSection').style.display = 'block';
+  document.getElementById('progressTitle').textContent = 'Scanning…';
+  document.getElementById('progressBar').style.width = '0%';
+  document.getElementById('progressText').textContent = 'Starting…';
+  document.getElementById('folderCard').style.pointerEvents = 'none';
+  document.getElementById('folderCard').style.opacity = '.5';
+  state.selected = new Set();
+
+  const extraCacheIds = selectedExtraCacheIds();
+  let roots = state.roots.slice();
+  if (roots.length === 0 && extraCacheIds.length > 0) {
+    // No folders manually added - rescan whatever folder(s) the checked
+    // cached scan(s) cover.
+    roots = rootsFromCacheIds(extraCacheIds);
+  }
+  if (roots.length === 0) {
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('folderCard').style.pointerEvents = '';
+    document.getElementById('folderCard').style.opacity = '';
+    return;
+  }
+
+  const options = {
+    photos_only: document.getElementById('optPhotosOnly').checked,
+    detect_similar: document.getElementById('optSimilar').checked,
+    similarity_threshold: Number(document.getElementById('threshold').value),
+    include_videos: document.getElementById('optVideos').checked,
+    extra_cache_ids: extraCacheIds,
+  };
+  const restoreForm = () => {
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('folderCard').style.pointerEvents = '';
+    document.getElementById('folderCard').style.opacity = '';
+  };
+  let data;
+  try {
+    const res = await fetch('/api/scan/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({roots, options})
+    });
+    data = await res.json();
+  } catch (e) {
+    data = {error: 'Could not reach the app - is it still running?'};
+  }
+  if (data.error) { restoreForm(); alert(data.error); return; }
+  state.jobId = data.job_id;
+  state.pollTimer = setInterval(pollStatus, 500);
+}
+
+function cancelScan() {
+  if (state.jobId) fetch('/api/scan/cancel/' + state.jobId, {method: 'POST'});
+}
+
+async function pollStatus() {
+  if (!state.jobId) return;
+  let job;
+  try { job = await (await fetch('/api/scan/status/' + state.jobId)).json(); }
+  catch (e) { return; }   // app briefly unreachable - try again next tick
+  if (job.error && !job.status) return;
+
+  let pct = 0;
+  let text = '';
+  if (job.phase === 'enumerating') {
+    text = `Finding files… (${job.found || 0} so far)`;
+  } else if (job.phase === 'hashing') {
+    pct = job.total ? Math.min(100, (job.scanned / job.total) * 60) : 0;
+    text = `Hashing ${job.scanned || 0} / ${job.total || 0} files`;
+  } else if (job.phase === 'analyzing similarity') {
+    pct = 60 + (job.phash_total ? (job.phash_done / job.phash_total) * 40 : 0);
+    text = `Comparing photos for similarity: ${job.phash_done || 0} / ${job.phash_total || 0}`;
+  }
+  document.getElementById('progressBar').style.width = pct + '%';
+  document.getElementById('progressText').textContent = text;
+  document.getElementById('currentFile').textContent = job.current || '';
+  renderLog('scanLog', job.log);
+
+  if (job.status === 'done') {
+    clearInterval(state.pollTimer);
+    document.getElementById('progressTitle').textContent = 'Scan complete';
+    document.getElementById('progressBar').style.width = '100%';
+    loadResults();
+  } else if (job.status === 'error') {
+    clearInterval(state.pollTimer);
+    document.getElementById('progressTitle').textContent = 'Error: ' + job.error;
+  } else if (job.status === 'cancelled') {
+    clearInterval(state.pollTimer);
+    document.getElementById('progressTitle').textContent = 'Scan cancelled';
+  }
+}
+
+async function loadResults() {
+  const res = await fetch('/api/scan/result/' + state.jobId);
+  state.result = await res.json();
+  document.getElementById('progressSection').style.display = 'none';
+  document.getElementById('resultsSection').style.display = 'block';
+  state.page = { exact: 1, similar: 1 };
+  state.moved = new Set();
+  state.deleted = new Set();
+  state.filter = 'all';
+  renderStats();
+  renderFilterBar();
+  applyFilter('all');
+  refreshCacheList();
+  refreshRevertBtn();
+}
+
+// Renders a rolling per-file log into a <pre>, auto-scrolled to the bottom.
+function renderLog(elId, lines) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  el.textContent = (lines || []).join('\n');
+  el.scrollTop = el.scrollHeight;
+}
+
+function renderStats() {
+  const s = state.result.stats;
+  const row = document.getElementById('statsRow');
+  row.innerHTML = '';
+  const items = [
+    [fmtNum(s.files_scanned), 'Photos/videos scanned'],
+    [fmtNum(s.exact_group_count), 'Exact duplicate groups'],
+    [fmtNum(s.similar_group_count), 'Similar-photo groups'],
+    [humanSize(s.wasted_bytes), 'Reclaimable space'],
+  ];
+  if (s.skipped_non_photo) {
+    items.push([fmtNum(s.skipped_non_photo), 'Icons/UI images skipped']);
+  }
+  items.push([fmtNum(s.cache_hits || 0), 'Re-used from previous scan']);
+  items.forEach(([n, l]) => {
+    const d = document.createElement('div');
+    d.className = 'stat';
+    d.innerHTML = `<div class="n">${n}</div><div class="l">${l}</div>`;
+    row.appendChild(d);
+  });
+
+  const oldNote = document.getElementById('cachePathNote');
+  if (oldNote) oldNote.remove();
+  if (s.cache_path) {
+    const note = document.createElement('p');
+    note.id = 'cachePathNote';
+    note.className = 'muted';
+    note.style.marginTop = '4px';
+    note.textContent = `Cache file for these folders: ${s.cache_path}`;
+    row.parentNode.insertBefore(note, row.nextSibling);
+  }
+}
+
+function isImagePath(p) {
+  return /\.(jpg|jpeg|png|gif|bmp|tiff|tif|webp|heic|heif)$/i.test(p);
+}
+
+function fileView(f) {
+  const enc = encodeURIComponent(f.path);
+  return {
+    key: f.path, label: f.path, size: f.size, mtime: f.mtime, w: f.w, h: f.h,
+    isImg: isImagePath(f.path),
+    thumbSrc: '/api/thumbnail?path=' + enc,
+    previewSrc: '/api/preview?path=' + enc,
+    largeSrc: '/api/preview?path=' + enc + '&max=1600',   // click-to-enlarge
+    fileSrc: '/api/file?path=' + enc,                      // raw file (video playback)
+  };
+}
+
+function setChecked(path, checked) {
+  if (checked) state.selected.add(path); else state.selected.delete(path);
+  document.querySelectorAll(`input[type=checkbox][data-path="${CSS.escape(path)}"]`).forEach(cb => {
+    cb.checked = checked;
+  });
+  updateActionbar();
+}
+
+// Clears every current selection (checkbox + state), including rows not
+// currently rendered by the incremental scroller.
+function clearAllSelections() {
+  Array.from(state.selected).forEach(p => {
+    document.querySelectorAll(`input[type=checkbox][data-path="${CSS.escape(p)}"]`).forEach(cb => { cb.checked = false; });
+  });
+  state.selected.clear();
+  updateActionbar();
+}
+
+function activeTab() {
+  const t = document.querySelector('.tab[data-tab].active');
+  return t ? t.dataset.tab : 'exact';
+}
+
+// For SIMILAR groups the copies aren't identical, so keep the BEST one:
+// highest resolution, then largest file (better quality), then clean name,
+// then newest. (Exact duplicates use keepIndex = oldest, since bytes match.)
+function keepIndexSimilar(files) {
+  const res = f => Number(f.w || 0) * Number(f.h || 0);
+  let best = 0;
+  for (let i = 1; i < files.length; i++) {
+    const a = files[i], b = files[best];
+    if (res(a) !== res(b)) { if (res(a) > res(b)) best = i; continue; }
+    if (Number(a.size) !== Number(b.size)) { if (Number(a.size) > Number(b.size)) best = i; continue; }
+    const ca = isCleanName(a.path), cb = isCleanName(b.path);
+    if (ca !== cb) { if (ca) best = i; continue; }
+    if (Number(a.mtime) > Number(b.mtime)) best = i;
+  }
+  return best;
+}
+// Index of the file to KEEP, depending on the group kind.
+function keptIndexFor(kind, files) {
+  return kind === 'similar' ? keepIndexSimilar(files) : keepIndex(files);
+}
+// Label for the "keep" tag and the select buttons, per kind.
+function keepLabel(kind) {
+  return kind === 'similar' ? 'kept (best quality)' : 'kept by default (oldest)';
+}
+function selectBtnLabel(kind) {
+  return kind === 'similar' ? 'Select all but best' : 'Select all but oldest';
+}
+
+// Selects every copy in a group EXCEPT the kept one, skipping junk-named
+// files (left for manual review) and files already moved this session.
+function selectGroupSuggested(g, kind) {
+  const keep = keptIndexFor(kind, g.files);
+  g.files.forEach((f, i) => {
+    if (i === keep) return;
+    if (junkReason(f.path)) return;
+    if (state.moved.has(f.path)) return;
+    setChecked(f.path, true);
+  });
+}
+
+// --- Filters --------------------------------------------------------------
+// Feasible with filenames/paths alone. Content categories (pets, locations)
+// would need an image-recognition model and are shown as disabled "future"
+// chips below.
+const FILTERS = [
+  { key: 'all',         label: 'All',         test: null },
+  { key: 'images',      label: 'Images',      test: p => /\.(jpg|jpeg|png|gif|bmp|tiff?|webp|heic|heif)$/i.test(p) },
+  { key: 'videos',      label: 'Videos',      test: p => /\.(mp4|mov|avi|mkv|m4v|3gp|wmv|flv|webm|mts|m2ts|mpg|mpeg)$/i.test(p) },
+  { key: 'screenshots', label: 'Screenshots', test: p => /screenshot|screen[ _-]?shot/i.test(baseName(p)) || /[\\/]screenshots?[\\/]/i.test(p) },
+  { key: 'messenger',   label: 'Messenger',   test: p => /messenger/i.test(p) },
+  { key: 'viber',       label: 'Viber',       test: p => /viber/i.test(p) },
+  { key: 'whatsapp',    label: 'WhatsApp',    test: p => /whatsapp/i.test(p) },
+  { key: 'instagram',   label: 'Instagram',   test: p => /instagram/i.test(p) },
+  { key: 'telegram',    label: 'Telegram',    test: p => /telegram/i.test(p) },
+  { key: 'facebook',    label: 'Facebook',    test: p => /[\\/](facebook|fb)[\\/-]/i.test(p) },
+  { key: 'camera',      label: 'Camera',      test: p => /[\\/](dcim|camera)[\\/]/i.test(p) },
+  { key: 'downloads',   label: 'Downloads',   test: p => /[\\/]downloads?[\\/]/i.test(p) },
+  { key: 'junk',        label: 'Junk names',  test: p => junkReason(p) !== null },
+];
+
+// Planned filters that need image-content recognition (pets/locations) or a
+// scanner change (documents). Shown disabled so it's clear they're coming.
+const FUTURE_FILTERS = [
+  { label: 'Pets',      note: 'Planned — needs image-recognition (a vision model).' },
+  { label: 'Locations', note: 'Planned — needs image-recognition / GPS EXIF.' },
+  { label: 'Documents', note: 'Planned — the scanner currently indexes photos & videos only.' },
+];
+
+function allGroups() {
+  return [...(state.result.exact_groups || []), ...(state.result.similar_groups || [])];
+}
+
+function renderFilterBar() {
+  const bar = document.getElementById('filterBar');
+  bar.innerHTML = '';
+  const groups = allGroups();
+  FILTERS.forEach(f => {
+    let count;
+    if (!f.test) count = groups.length;
+    else count = groups.filter(g => g.files.some(fl => f.test(fl.path))).length;
+    if (f.key !== 'all' && count === 0) return;   // hide empty filters
+    const btn = document.createElement('button');
+    btn.className = 'filter-btn' + (state.filter === f.key ? ' active' : '');
+    btn.innerHTML = `${f.label}<span class="cnt">${fmtNum(count)}</span>`;
+    btn.onclick = () => applyFilter(f.key);
+    bar.appendChild(btn);
+  });
+  // Disabled "future plans" chips
+  FUTURE_FILTERS.forEach(f => {
+    const btn = document.createElement('button');
+    btn.className = 'filter-btn future';
+    btn.disabled = true;
+    btn.title = f.note;
+    btn.innerHTML = `${f.label}<span class="cnt">soon</span>`;
+    bar.appendChild(btn);
+  });
+}
+
+function computeViewGroups() {
+  const f = FILTERS.find(x => x.key === state.filter) || FILTERS[0];
+  const test = f.test;
+  ['exact', 'similar'].forEach(kind => {
+    const src = kind === 'exact' ? (state.result.exact_groups || []) : (state.result.similar_groups || []);
+    state.viewGroups[kind] = !test ? src.slice() : src.filter(g => g.files.some(fl => test(fl.path)));
+  });
+}
+
+function applyFilter(key) {
+  state.filter = key;
+  state.page = { exact: 1, similar: 1 };   // back to page 1 on filter change
+  computeViewGroups();
+  renderFilterBar();
+  renderGroups('exact');
+  renderGroups('similar');
+}
+
+function groupMovedFiles(g) { return g.files.filter(f => state.moved.has(f.path)); }
+
+function buildGroupEl(kind, g) {
+  const wrap = document.createElement('div');
+  wrap.className = 'group' + (g._collapsed ? ' collapsed' : '');   // expanded by default
+  const head = document.createElement('div');
+  head.className = 'group-head';
+  const totalSize = g.files.reduce((a,f) => a+f.size, 0);
+  const statusTag = g._status
+    ? `<span class="tag-status ${g._status}">${g._status}</span>` : '';
+  const left = document.createElement('div');
+  left.className = 'left';
+  left.innerHTML = `<span class="chevron">&#9660;</span>
+    <span class="badge ${kind === 'exact' ? 'exact' : 'similar'}">${kind === 'exact' ? 'EXACT' : 'SIMILAR'}</span>
+    <span>${fmtNum(g.files.length)} files &middot; ${humanSize(totalSize)}${statusTag}</span>`;
+  head.appendChild(left);
+
+  const btnRow = document.createElement('div');
+  btnRow.className = 'row';
+  const addBtn = (label, fn) => {
+    const b = document.createElement('button');
+    b.className = 'btn secondary btn-sm';
+    b.textContent = label;
+    b.onclick = (e) => { e.stopPropagation(); fn(); };
+    btnRow.appendChild(b);
+    return b;
+  };
+  addBtn('Compare', () => openCompareModal(kind, g, null));
+  addBtn(selectBtnLabel(kind), () => selectGroupSuggested(g, kind));  // "…but oldest"/"…but best"
+  addBtn('Select all', () => g.files.forEach(f => {
+    if (!state.moved.has(f.path) && !state.deleted.has(f.path)) setChecked(f.path, true);
+  }));
+  addBtn('Deselect all', () => g.files.forEach(f => setChecked(f.path, false)));
+  if (groupMovedFiles(g).length) {
+    addBtn('Revert moved', () => revertPaths(groupMovedFiles(g).map(f => f.path)));
+  }
+  head.appendChild(btnRow);
+
+  head.addEventListener('click', () => wrap.classList.toggle('collapsed'));
+  wrap.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'group-body';
+
+  const keep = keptIndexFor(kind, g.files);
+  g.files.forEach((rawF, fi) => {
+    const f = fileView(rawF);
+    const row = document.createElement('div');
+    row.className = 'file-row';
+
+    const isMoved = state.moved.has(f.key);
+    const isDeleted = state.deleted.has(f.key);
+    if (isMoved || isDeleted) row.classList.add('moved');
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.dataset.path = f.key;
+    cb.checked = state.selected.has(f.key);
+    cb.disabled = isMoved || isDeleted;
+    cb.onchange = () => setChecked(f.key, cb.checked);
+    row.appendChild(cb);
+
+    if (f.isImg && f.thumbSrc) {
+      const img = document.createElement('img');
+      img.className = 'thumb';
+      img.loading = 'lazy';
+      img.src = f.thumbSrc;
+      img.title = 'Click to compare this group side by side';
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      img.onclick = () => openCompareModal(kind, g, rawF);
+      row.appendChild(img);
+    } else {
+      const icon = document.createElement('div');
+      icon.className = 'vid-icon';
+      icon.textContent = '\u{1F3AC}';
+      row.appendChild(icon);
+    }
+
+    const info = document.createElement('div');
+    info.className = 'file-info';
+    const dateStr = isRealDate(f.mtime)
+      ? 'modified ' + new Date(f.mtime*1000).toLocaleString()
+      : '<span style="color:var(--warn,#c90)">no reliable date (placeholder)</span>';
+    const jr = junkReason(f.key);
+    const keptTag = fi === keep ? `<span class="tag-first">${keepLabel(kind)}</span>` : '';
+    const junkTag = jr ? `<span class="tag-junk" title="Unusual filename - left unchecked for manual review">${jr} name</span>` : '';
+    const stTag = isMoved ? '<span class="tag-moved">moved</span>'
+                : isDeleted ? '<span class="tag-moved">deleted</span>' : '';
+    const resStr = (f.w && f.h) ? ` &middot; ${f.w}×${f.h}` : '';
+    info.innerHTML = `<div class="path">${escapeHtml(f.label)}${keptTag}${junkTag}${stTag}</div>
+      <div class="meta">${humanSize(f.size)}${resStr} &middot; ${dateStr}</div>`;
+    row.appendChild(info);
+    body.appendChild(row);
+  });
+  wrap.appendChild(body);
+  return wrap;
+}
+
+// Paginated rendering: a fixed number of groups per page with prev/next.
+function renderGroups(kind) {
+  const groups = state.viewGroups[kind];
+  const container = document.getElementById(kind === 'exact' ? 'groupsExact' : 'groupsSimilar');
+  container.innerHTML = '';
+  if (!groups || groups.length === 0) {
+    const base = kind === 'exact' ? 'exact duplicates' : 'similar images';
+    const msg = state.filter === 'all' ? `No ${base} found.` : `No ${base} match the "${state.filter}" filter.`;
+    container.innerHTML = '<div class="empty">' + msg + '</div>';
+    return;
+  }
+  const totalPages = Math.max(1, Math.ceil(groups.length / GROUPS_PER_PAGE));
+  let page = Math.min(Math.max(1, state.page[kind] || 1), totalPages);
+  state.page[kind] = page;
+  const start = (page - 1) * GROUPS_PER_PAGE;
+  groups.slice(start, start + GROUPS_PER_PAGE).forEach(g => container.appendChild(buildGroupEl(kind, g)));
+
+  if (totalPages > 1) {
+    const pager = document.createElement('div');
+    pager.className = 'pager';
+    const mk = (label, disabled, toPage) => {
+      const b = document.createElement('button');
+      b.className = 'btn secondary btn-sm';
+      b.textContent = label;
+      b.disabled = disabled;
+      b.onclick = () => { state.page[kind] = toPage; renderGroups(kind); container.scrollIntoView({block: 'start'}); };
+      return b;
+    };
+    pager.appendChild(mk('← Prev', page <= 1, page - 1));
+    const info = document.createElement('span');
+    info.className = 'muted';
+    info.textContent = `Page ${fmtNum(page)} of ${fmtNum(totalPages)} (${fmtNum(groups.length)} groups)`;
+    pager.appendChild(info);
+    pager.appendChild(mk('Next →', page >= totalPages, page + 1));
+    container.appendChild(pager);
+  }
+}
+
+document.querySelectorAll('.tab[data-tab]').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab[data-tab]').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    const which = tab.dataset.tab;
+    document.getElementById('groupsExact').style.display = which === 'exact' ? 'block' : 'none';
+    document.getElementById('groupsSimilar').style.display = which === 'similar' ? 'block' : 'none';
+    document.getElementById('selectAllBtn').textContent = selectBtnLabel(which);  // contextual label
+    if (state.result && !document.querySelector('#' + (which === 'exact' ? 'groupsExact' : 'groupsSimilar') + ' .group')) {
+      renderGroups(which);   // render the tab the first time it's shown
+    }
+  });
+});
+
+// The "as all" buttons are mutually exclusive: clear EVERY selection (both
+// tabs) first, then select every copy except the kept one for this kind
+// (oldest for exact, best for similar) - only within the CURRENT filter view.
+function selectAllButKept(kind) {
+  if (!state.result) return;
+  clearAllSelections();   // deselect the other tab too
+  (state.viewGroups[kind] || []).forEach(g => selectGroupSuggested(g, kind));
+}
+document.getElementById('selectAllBtn').addEventListener('click', () => selectAllButKept(activeTab()));
+
+function updateActionbar() {
+  const bar = document.getElementById('actionbar');
+  const n = state.selected.size;
+  if (n === 0) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  document.getElementById('selInfo').textContent = fmtNum(n) + ' file(s) selected';
+}
+
+document.getElementById('deselectAllBtn').addEventListener('click', () => {
+  state.selected.forEach(p => {
+    document.querySelectorAll(`input[type=checkbox][data-path="${CSS.escape(p)}"]`).forEach(cb => {
+      cb.checked = false;
+    });
+  });
+  state.selected.clear();
+  updateActionbar();
+});
+
+// --- Side-by-side compare modal -------------------------------------------
+
+function openCompareModal(kind, group, highlightRawFile) {
+  const overlay = document.getElementById('modalOverlay');
+  const grid = document.getElementById('modalGrid');
+  document.getElementById('modalTitle').textContent =
+    (kind === 'exact' ? 'Exact duplicates' : 'Similar photos') + ' — ' + group.files.length + ' files';
+  grid.innerHTML = '';
+
+  const highlightKey = highlightRawFile ? fileView(highlightRawFile).key : null;
+  const keep = keptIndexFor(kind, group.files);
+
+  group.files.forEach((rawF, fi) => {
+    const f = fileView(rawF);
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    if (f.key === highlightKey) card.style.borderColor = 'var(--accent)';
+    if (fi === keep) card.classList.add('is-keep');
+
+    if (f.isImg) {
+      const img = document.createElement('img');
+      img.src = f.previewSrc;
+      img.style.cursor = 'zoom-in';
+      img.title = 'Click to view full size';
+      img.onclick = () => openLightbox(f.largeSrc);
+      img.onerror = () => { img.style.visibility = 'hidden'; };
+      card.appendChild(img);
+    } else {
+      // Playable video so the content can be checked in place.
+      const vid = document.createElement('video');
+      vid.className = 'cmp-video';
+      vid.src = f.fileSrc;
+      vid.controls = true;
+      vid.preload = 'metadata';
+      vid.title = 'Play to check the content';
+      card.appendChild(vid);
+    }
+
+    const pathEl = document.createElement('div');
+    pathEl.className = 'm-path';
+    pathEl.textContent = f.label;
+    card.appendChild(pathEl);
+
+    const metaEl = document.createElement('div');
+    metaEl.className = 'm-meta';
+    const resStr = (f.w && f.h) ? ' · ' + f.w + '×' + f.h : '';
+    metaEl.textContent = humanSize(f.size) + resStr + ' · modified ' + new Date(f.mtime*1000).toLocaleString();
+    card.appendChild(metaEl);
+
+    const label = document.createElement('label');
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.dataset.path = f.key;
+    cb.checked = state.selected.has(f.key);
+    cb.onchange = () => setChecked(f.key, cb.checked);
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode('Select for deletion'));
+    card.appendChild(label);
+
+    if (fi === keep) {   // keep tag goes below "Select for deletion"
+      const badge = document.createElement('div');
+      badge.className = 'm-keep';
+      badge.textContent = '★ ' + keepLabel(kind);
+      card.appendChild(badge);
+    }
+
+    grid.appendChild(card);
+  });
+
+  overlay.classList.add('open');
+}
+function closeCompareModal() {
+  document.getElementById('modalOverlay').classList.remove('open');
+  // stop any playing videos when the compare modal closes
+  document.querySelectorAll('#modalGrid video').forEach(v => v.pause());
+}
+document.getElementById('modalCloseBtn').addEventListener('click', closeCompareModal);
+document.getElementById('modalOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'modalOverlay') closeCompareModal();
+});
+
+// Full-size image lightbox with zoom + pan (click a photo in the compare view).
+let lbScale = 1, lbX = 0, lbY = 0, lbDrag = null;
+function lbApply() {
+  document.getElementById('lightboxImg').style.transform =
+    `translate(${lbX}px, ${lbY}px) scale(${lbScale})`;
+}
+function lbSetScale(s) {
+  lbScale = Math.min(8, Math.max(1, s));
+  if (lbScale === 1) { lbX = 0; lbY = 0; }   // snap back to centered at 1x
+  lbApply();
+}
+function openLightbox(src) {
+  lbScale = 1; lbX = 0; lbY = 0;
+  const img = document.getElementById('lightboxImg');
+  img.src = src; lbApply();
+  document.getElementById('lightbox').classList.add('open');
+}
+function closeLightbox() {
+  document.getElementById('lightbox').classList.remove('open');
+  document.getElementById('lightboxImg').src = '';
+  lbScale = 1; lbX = 0; lbY = 0;
+}
+(() => {
+  const lb = document.getElementById('lightbox');
+  const img = document.getElementById('lightboxImg');
+  // close only when clicking the dark backdrop (not the image or controls)
+  lb.addEventListener('click', (e) => { if (e.target === lb) closeLightbox(); });
+  lb.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    lbSetScale(lbScale * (e.deltaY < 0 ? 1.2 : 1 / 1.2));
+  }, {passive: false});
+  img.addEventListener('dblclick', (e) => { e.stopPropagation(); lbSetScale(lbScale > 1 ? 1 : 2.5); });
+  img.addEventListener('mousedown', (e) => {
+    if (lbScale <= 1) return;
+    e.preventDefault();
+    lbDrag = {x: e.clientX, y: e.clientY};
+    img.classList.add('grabbing');
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!lbDrag) return;
+    lbX += e.clientX - lbDrag.x; lbY += e.clientY - lbDrag.y;
+    lbDrag = {x: e.clientX, y: e.clientY};
+    lbApply();
+  });
+  window.addEventListener('mouseup', () => { lbDrag = null; img.classList.remove('grabbing'); });
+  document.getElementById('lbZoomIn').addEventListener('click', (e) => { e.stopPropagation(); lbSetScale(lbScale * 1.3); });
+  document.getElementById('lbZoomOut').addEventListener('click', (e) => { e.stopPropagation(); lbSetScale(lbScale / 1.3); });
+  document.getElementById('lbZoomReset').addEventListener('click', (e) => { e.stopPropagation(); lbSetScale(1); });
+})();
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (document.getElementById('lightbox').classList.contains('open')) { closeLightbox(); return; }
+    closeCompareModal(); closeMoveModal(); closeDeleteModal(); closeCacheDeleteModal();
+    if (typeof closeRevertModal === 'function') closeRevertModal();
+    if (typeof closeDeleteFinal === 'function') closeDeleteFinal();
+    if (typeof closeRevertMgr === 'function') closeRevertMgr();
+  }
+});
+
+// --- Delete ------------------------------------------------------------
+
+function selectedTotalSize(paths) {
+  return paths.reduce((sum, p) => {
+    for (const list of [state.result.exact_groups, state.result.similar_groups]) {
+      for (const g of list) {
+        const f = g.files.find(f => f.path === p);
+        if (f) return sum + f.size;
+      }
+    }
+    return sum;
+  }, 0);
+}
+
+function closeDeleteModal() {
+  document.getElementById('deleteModalOverlay').classList.remove('open');
+}
+
+// Groups where every copy still on disk is selected - deleting the selection
+// would leave NO copy of that photo at all. "Select all" on a group, or
+// mixing selections across tabs, can get you there by accident.
+function groupsLosingEveryCopy(selected) {
+  if (!state.result) return [];
+  return allGroups().filter(g => {
+    const remaining = g.files.filter(f => !state.deleted.has(f.path) && !state.moved.has(f.path));
+    return remaining.length > 0 && remaining.every(f => selected.has(f.path));
+  });
+}
+
+function setDeleteWarning(elId, groups) {
+  const el = document.getElementById(elId);
+  if (!groups.length) { el.style.display = 'none'; el.textContent = ''; return; }
+  el.style.display = '';
+  el.textContent = `⚠ ${fmtNum(groups.length)} group(s) would have NO copy left - every remaining copy is selected, e.g. `
+    + baseName(groups[0].files[0].path) + '. Deselect one copy per group to keep it.';
+}
+
+document.getElementById('deleteBtn').addEventListener('click', () => {
+  const paths = Array.from(state.selected);
+  if (paths.length === 0) return;
+  const totalSize = selectedTotalSize(paths);
+  document.getElementById('deleteModalSummary').textContent =
+    `Permanently delete ${fmtNum(paths.length)} file(s), freeing ${humanSize(totalSize)}.`;
+  setDeleteWarning('deleteModalWarn', groupsLosingEveryCopy(state.selected));
+  document.getElementById('deleteModalList').textContent =
+    paths.slice(0, 8).join('\n') + (paths.length > 8 ? `\n…and ${paths.length - 8} more` : '');
+  document.getElementById('deleteModalOverlay').classList.add('open');
+});
+document.getElementById('deleteModalCloseBtn').addEventListener('click', closeDeleteModal);
+document.getElementById('deleteCancelBtn').addEventListener('click', closeDeleteModal);
+document.getElementById('deleteModalOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'deleteModalOverlay') closeDeleteModal();
+});
+
+// First modal's "Delete Files" -> open the second, final-warning modal.
+document.getElementById('deleteConfirmBtn').addEventListener('click', () => {
+  const paths = Array.from(state.selected);
+  if (paths.length === 0) { closeDeleteModal(); return; }
+  closeDeleteModal();
+  document.getElementById('deleteFinalSummary').textContent =
+    `You are about to permanently delete ${fmtNum(paths.length)} file(s).`;
+  setDeleteWarning('deleteFinalWarn', groupsLosingEveryCopy(state.selected));
+  document.getElementById('deleteFinalOverlay').classList.add('open');
+});
+
+function closeDeleteFinal() {
+  document.getElementById('deleteFinalOverlay').classList.remove('open');
+}
+document.getElementById('deleteFinalCloseBtn').addEventListener('click', closeDeleteFinal);
+document.getElementById('deleteFinalCancelBtn').addEventListener('click', closeDeleteFinal);
+document.getElementById('deleteFinalOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'deleteFinalOverlay') closeDeleteFinal();
+});
+document.getElementById('deleteFinalConfirmBtn').addEventListener('click', () => {
+  const paths = Array.from(state.selected);
+  closeDeleteFinal();
+  if (paths.length === 0) return;
+  runOp('delete', 'Deleting files…', '/api/delete/start', {paths}, onDeleteDone);
+});
+
+// --- Move ----------------------------------------------------------------
+
+function closeMoveModal() {
+  document.getElementById('moveModalOverlay').classList.remove('open');
+}
+
+// Default destination depends on what's selected: similar images go to a
+// separate review folder from exact duplicates.
+function defaultDestForSelection() {
+  const sim = new Set();
+  (state.result && state.result.similar_groups || []).forEach(g => g.files.forEach(f => sim.add(f.path)));
+  const sel = Array.from(state.selected);
+  const onlySimilar = sel.length > 0 && sel.every(p => sim.has(p));
+  const base = state.moveDest || '';
+  if (!onlySimilar || !base) return base;
+  // Similar images go to a sibling review folder next to the duplicates one.
+  const m = base.match(/^(.*[\\/])[^\\/]+[\\/]?$/);
+  return m ? m[1] + 'SimilarImagesToReview' : base;
+}
+document.getElementById('moveBtn').addEventListener('click', () => {
+  const n = state.selected.size;
+  if (n === 0) return;
+  document.getElementById('moveModalCount').textContent = `${fmtNum(n)} file(s) selected to move.`;
+  document.getElementById('moveDestInput').value = defaultDestForSelection();
+  const msg = document.getElementById('moveModalMsg');
+  msg.textContent = '';
+  document.getElementById('moveModalOverlay').classList.add('open');
+});
+document.getElementById('moveModalCloseBtn').addEventListener('click', closeMoveModal);
+document.getElementById('moveCancelBtn').addEventListener('click', closeMoveModal);
+document.getElementById('moveModalOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'moveModalOverlay') closeMoveModal();
+});
+
+document.getElementById('moveBrowseBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('moveModalMsg');
+  const btn = document.getElementById('moveBrowseBtn');
+  btn.disabled = true;
+  msg.textContent = 'Opening system folder picker… (check for a dialog window)';
+  msg.style.color = 'var(--muted)';
+  try {
+    const res = await fetch('/api/pick_folder', {method: 'POST'});
+    const data = await res.json();
+    btn.disabled = false;
+    if (data.error) {
+      msg.textContent = data.error;
+      msg.style.color = 'var(--danger)';
+      return;
+    }
+    if (data.path) {
+      document.getElementById('moveDestInput').value = data.path;
+      msg.textContent = '';
+    } else {
+      msg.textContent = 'No folder selected.';
+      msg.style.color = 'var(--muted)';
+    }
+  } catch (e) {
+    btn.disabled = false;
+    msg.textContent = 'Could not open the folder picker.';
+    msg.style.color = 'var(--danger)';
+  }
+});
+
+document.getElementById('moveConfirmBtn').addEventListener('click', () => {
+  const dest = document.getElementById('moveDestInput').value.trim();
+  const msg = document.getElementById('moveModalMsg');
+  if (!dest) {
+    msg.textContent = 'Enter or browse to a destination folder first.';
+    msg.style.color = 'var(--danger)';
+    return;
+  }
+  const paths = Array.from(state.selected).filter(p => !state.moved.has(p));
+  if (paths.length === 0) { closeMoveModal(); return; }
+  closeMoveModal();
+  runOp('move', 'Moving files…', '/api/move/start', {paths, dest}, onMoveDone);
+});
+
+// --- Revert last move -----------------------------------------------------
+state.lastMove = null;
+
+async function refreshRevertBtn() {
+  try {
+    const res = await fetch('/api/move_log');
+    const d = await res.json();
+    if (d.default_dest) state.moveDest = d.last_dest || d.default_dest;
+    state.lastMove = d;
+    // Results-toolbar button (only exists after a scan)
+    const btn = document.getElementById('revertBtn');
+    if (btn) {
+      if (d.batches > 0) {
+        btn.style.display = '';
+        btn.textContent = `Revert moved files (${d.total_files})`;
+      } else {
+        btn.style.display = 'none';
+      }
+    }
+    // Always-visible banner (works before/without a scan too)
+    const banner = document.getElementById('revertBanner');
+    if (banner) {
+      if (d.batches > 0) {
+        banner.style.display = '';
+        document.getElementById('revertBannerText').textContent =
+          `↩ ${fmtNum(d.total_files)} moved file(s) in ${fmtNum(d.batches)} batch(es) can be reverted to their original locations.`;
+      } else {
+        banner.style.display = 'none';
+      }
+    }
+  } catch (e) { /* offline; leave UI as-is */ }
+}
+
+// --- Revert Manager (list every move batch, revert per-batch or all) ------
+function closeRevertMgr() {
+  document.getElementById('revertMgrOverlay').classList.remove('open');
+}
+async function openRevertManager() {
+  document.getElementById('revertMgrOverlay').classList.add('open');
+  const list = document.getElementById('revertMgrList');
+  list.innerHTML = '<p class="muted">Loading…</p>';
+  let d;
+  try { d = await (await fetch('/api/move_log/list')).json(); }
+  catch (e) { list.innerHTML = '<p class="muted">Could not reach the app.</p>'; return; }
+  renderRevertMgr(d.batches || []);
+}
+function renderRevertMgr(batches) {
+  const list = document.getElementById('revertMgrList');
+  const total = batches.reduce((a, b) => a + b.count, 0);
+  document.getElementById('revertMgrSummary').textContent =
+    batches.length ? `${fmtNum(batches.length)} batch(es), ${fmtNum(total)} file(s) total.` : '';
+  document.getElementById('revertAllBtn').style.display = batches.length > 1 ? '' : 'none';
+  if (!batches.length) {
+    list.innerHTML = '<p class="muted">Nothing to revert — no moved files are pending.</p>';
+    return;
+  }
+  list.innerHTML = '';
+  batches.forEach(b => {
+    const item = document.createElement('div');
+    item.className = 'rmgr-item';
+    const gone = b.count - b.present;
+    const preview = (b.preview || []).join('\n') +
+      (b.count > (b.preview || []).length ? `\n…and ${b.count - (b.preview || []).length} more` : '');
+    item.innerHTML =
+      `<div class="top">
+         <div>
+           <div class="dest">📁 ${escapeHtml(b.dest || '(unknown destination)')}</div>
+           <div class="sub">${fmtNum(b.count)} file(s) · moved ${timeAgo(b.time)}` +
+             (gone > 0 ? ` · <span style="color:var(--warn)">${fmtNum(gone)} no longer at destination</span>` : '') +
+           `</div>
+         </div>
+       </div>
+       <div class="preview"></div>`;
+    item.querySelector('.preview').textContent = preview;
+    const btn = document.createElement('button');
+    btn.className = 'btn btn-sm';
+    btn.textContent = `Revert ${fmtNum(b.present)} file(s)`;
+    btn.disabled = b.present === 0;
+    btn.onclick = () => {
+      closeRevertMgr();
+      runOp('revert', 'Moving files back…', '/api/revert/start', {batch_id: b.id}, onRevertDone);
+    };
+    item.querySelector('.top').appendChild(btn);
+    list.appendChild(item);
+  });
+}
+document.getElementById('revertBtn').addEventListener('click', openRevertManager);
+document.getElementById('revertManageBtn').addEventListener('click', openRevertManager);
+document.getElementById('revertMgrCloseBtn').addEventListener('click', closeRevertMgr);
+document.getElementById('revertMgrOverlay').addEventListener('click', (e) => {
+  if (e.target.id === 'revertMgrOverlay') closeRevertMgr();
+});
+document.getElementById('revertAllBtn').addEventListener('click', () => {
+  closeRevertMgr();
+  runOp('revert', 'Moving all files back…', '/api/revert/start', {all: true}, onRevertDone);
+});
+
+// --- Shared background-operation progress (move / delete / revert) --------
+function openOpModal(title) {
+  document.getElementById('opModalTitle').textContent = title;
+  document.getElementById('opProgressBar').style.width = '0%';
+  document.getElementById('opProgressText').textContent = 'Starting…';
+  document.getElementById('opLog').textContent = '';
+  const cancel = document.getElementById('opCancelBtn');
+  cancel.style.display = ''; cancel.disabled = false;
+  document.getElementById('opDoneBtn').style.display = 'none';
+  document.getElementById('opModalCloseBtn').style.display = 'none';
+  document.getElementById('opModalOverlay').classList.add('open');
+}
+function closeOpModal() {
+  document.getElementById('opModalOverlay').classList.remove('open');
+  if (state.opPoll) { clearInterval(state.opPoll); state.opPoll = null; }
+  state.opJobId = null;
+}
+function updateOpModal(job) {
+  const pct = job.total ? Math.round((job.done / job.total) * 100) : (job.status === 'done' ? 100 : 0);
+  document.getElementById('opProgressBar').style.width = pct + '%';
+  const verb = {delete: 'Deleted', revert: 'Restored', unfix: 'Restored', fix: 'Fixed'}[state.opKind] || 'Moved';
+  document.getElementById('opProgressText').textContent =
+    `${verb} ${job.ok || 0} / ${job.total || 0}` + ((job.failed || 0) ? `  ·  ${job.failed} failed` : '');
+  renderLog('opLog', job.log);
+}
+function runOp(kind, title, startUrl, payload, onDone) {
+  state.opKind = kind;
+  state.opPaths = (payload && payload.paths) ? payload.paths.slice() : null;
+  openOpModal(title);
+  fetch(startUrl, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload || {})})
+    .then(r => r.json()).then(d => {
+      if (d.error) { opError(d.error); return; }
+      state.opJobId = d.job_id;
+      state.opPoll = setInterval(() => pollOp(onDone), 400);
+    }).catch(() => opError('Could not reach the app.'));
+}
+function opError(text) {
+  document.getElementById('opProgressText').textContent = text;
+  document.getElementById('opProgressText').style.color = 'var(--danger)';
+  document.getElementById('opCancelBtn').style.display = 'none';
+  const done = document.getElementById('opDoneBtn');
+  done.style.display = ''; done.textContent = 'Close';
+  document.getElementById('opModalCloseBtn').style.display = '';
+}
+async function pollOp(onDone) {
+  if (!state.opJobId) return;
+  let job;
+  try { job = await (await fetch('/api/op/status/' + state.opJobId)).json(); } catch (e) { return; }
+  if (job.error) return;
+  updateOpModal(job);
+  if (job.status === 'done' || job.status === 'error') {
+    clearInterval(state.opPoll); state.opPoll = null;
+    document.getElementById('opCancelBtn').style.display = 'none';
+    const done = document.getElementById('opDoneBtn');
+    done.style.display = ''; done.textContent = 'Done';
+    document.getElementById('opModalCloseBtn').style.display = '';
+    if (job.status === 'error') opError('Error: ' + (job.error || ''));
+    if (onDone) onDone(job);
+  }
+}
+document.getElementById('opCancelBtn').addEventListener('click', () => {
+  if (state.opJobId) fetch('/api/op/cancel/' + state.opJobId, {method: 'POST'});
+  document.getElementById('opCancelBtn').disabled = true;
+});
+document.getElementById('opDoneBtn').addEventListener('click', closeOpModal);
+document.getElementById('opModalCloseBtn').addEventListener('click', closeOpModal);
+
+// Given the paths we submitted, the affected ones = submitted minus failures.
+function affectedFromJob(job) {
+  // Newer servers report exactly which paths succeeded - after a Cancel the
+  // untouched files must not be shown as moved/deleted.
+  if (Array.isArray(job.succeeded)) return job.succeeded;
+  const failed = new Set((job.failed_list || []).map(f => f.path));
+  return (state.opPaths || []).filter(p => !failed.has(p));
+}
+function rerenderAll() {
+  if (!state.result) return;   // revert can run before/without a scan loaded
+  computeViewGroups(); renderFilterBar();
+  renderGroups('exact'); renderGroups('similar');
+  updateActionbar();
+}
+// After an op, tag each affected group (moved/deleted) and collapse it.
+function markAffectedGroups(affectedSet, status) {
+  ['exact_groups', 'similar_groups'].forEach(k => {
+    (state.result[k] || []).forEach(g => {
+      if (g.files.some(f => affectedSet.has(f.path))) { g._status = status; g._collapsed = true; }
+    });
+  });
+}
+function onMoveDone(job) {
+  const affected = affectedFromJob(job);
+  affected.forEach(p => { state.moved.add(p); state.selected.delete(p); });
+  markAffectedGroups(new Set(affected), 'moved');
+  rerenderAll();
+  refreshRevertBtn();
+}
+function onDeleteDone(job) {
+  const affected = affectedFromJob(job);
+  affected.forEach(p => { state.deleted.add(p); state.selected.delete(p); });
+  markAffectedGroups(new Set(affected), 'deleted');
+  rerenderAll();
+}
+function onRevertDone(job) {
+  if (Array.isArray(job.restored)) {
+    job.restored.forEach(p => state.moved.delete(p));   // only what actually came back
+  } else {
+    state.moved = new Set();   // older server: assume everything came back
+  }
+  // clear "moved" group tags and re-expand them (deleted stays - those are gone)
+  ['exact_groups', 'similar_groups'].forEach(k =>
+    (state.result && state.result[k] || []).forEach(g => {
+      if (g._status === 'moved' && !g.files.some(f => state.moved.has(f.path))) {
+        g._status = null; g._collapsed = false;
+      }
+    }));
+  rerenderAll();
+  refreshRevertBtn();
+}
+// Per-group "Revert moved": move just these files back to their originals.
+function revertPaths(paths) {
+  if (!paths || !paths.length) return;
+  runOp('revert', 'Moving files back…', '/api/revert/start', {paths}, onRevertPathsDone);
+}
+function onRevertPathsDone(job) {
+  if (Array.isArray(job.restored)) {
+    job.restored.forEach(p => state.moved.delete(p));
+  } else {
+    const failed = new Set((job.failed_list || []).map(f => f.path));
+    // paths we asked to revert are in state.opPaths (set by runOp)
+    (state.opPaths || []).forEach(p => { if (!failed.has(p)) state.moved.delete(p); });
+  }
+  // clear "moved" tag and re-expand any group that no longer has moved files
+  ['exact_groups', 'similar_groups'].forEach(k =>
+    (state.result && state.result[k] || []).forEach(g => {
+      if (g._status === 'moved' && !g.files.some(f => state.moved.has(f.path))) {
+        g._status = null; g._collapsed = false;   // expand the reverted item
+      }
+    }));
+  rerenderAll();
+  refreshRevertBtn();
+}
+
+// --- Organize into folders ------------------------------------------------
+function organizeRoots() {
+  let roots = state.roots.slice();
+  const extra = selectedExtraCacheIds();
+  if (roots.length === 0 && extra.length > 0) roots = rootsFromCacheIds(extra);
+  return roots;
+}
+document.getElementById('organizeBrowseBtn').addEventListener('click', async () => {
+  try {
+    const d = await (await fetch('/api/pick_folder', {method: 'POST'})).json();
+    if (d.path) document.getElementById('organizeTarget').value = d.path;
+  } catch (e) { /* ignore */ }
+});
+document.getElementById('organizePreviewBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('organizeMsg');
+  const roots = organizeRoots();
+  const target = document.getElementById('organizeTarget').value.trim();
+  if (!roots.length) { msg.style.color = 'var(--danger)'; msg.textContent = 'Add source folder(s) above (or tick a cached scan) first.'; return; }
+  if (!target) { msg.style.color = 'var(--danger)'; msg.textContent = 'Enter a target folder.'; return; }
+  document.getElementById('organizePlan').innerHTML = '';
+  msg.style.color = 'var(--muted)'; msg.textContent = 'Planning…';
+  let start;
+  try {
+    start = await (await fetch('/api/organize/plan/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({roots, target_root: target})})).json();
+  } catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = 'Could not reach the app.'; return; }
+  if (start.error) { msg.style.color = 'var(--danger)'; msg.textContent = start.error; return; }
+  const jid = start.job_id;
+  const poll = setInterval(async () => {
+    let s;
+    try { s = await (await fetch('/api/organize/plan/status/' + jid)).json(); } catch (e) { return; }
+    if (s.phase === 'planning' && s.status !== 'done') msg.textContent = `Planning… ${fmtNum(s.found || 0)} files read`;
+    if (s.status === 'done' || s.status === 'error' || s.status === 'cancelled') {
+      clearInterval(poll);
+      if (s.status !== 'done') { msg.style.color = 'var(--danger)'; msg.textContent = 'Error: ' + (s.error || s.status); return; }
+      const res = await (await fetch('/api/organize/plan/result/' + jid)).json();
+      msg.textContent = '';
+      renderOrganizePlan(res, jid, target);
+    }
+  }, 400);
+});
+
+function renderOrganizePlan(res, planJobId, target) {
+  const wrap = document.getElementById('organizePlan');
+  if (!res.total_files) { wrap.innerHTML = '<p class="muted">Nothing to organize — no dated media found in those folders (or they\'re already organized).</p>'; return; }
+  // group folders by year (first segment after target root)
+  const rel = d => d.slice(target.length).replace(/^[\\/]+/, '');
+  const byYear = {};
+  res.folders.forEach(f => {
+    const parts = rel(f.dir).split(/[\\/]/);
+    const year = parts[0] || '?';
+    (byYear[year] = byYear[year] || []).push({sub: parts.slice(1).join('\\') || parts[0], count: f.count, size: f.size});
+  });
+  let html = `<div class="org-apply-row">
+      <span class="muted">${fmtNum(res.total_files)} file(s) → ${fmtNum(res.folder_count)} folder(s) under ${escapeHtml(target)}</span>
+      <button class="btn btn-sm" id="organizeApplyBtn">Organize (move files)</button>
+    </div><div class="org-plan">`;
+  Object.keys(byYear).sort().forEach(year => {
+    html += `<div class="org-year">${year === '_Unknown date' ? '❓ Unknown date' : '📅 ' + escapeHtml(year)}</div>`;
+    byYear[year].sort((a, b) => a.sub.localeCompare(b.sub)).forEach(f => {
+      html += `<div class="org-folder"><span class="name">${escapeHtml(f.sub || year)}</span><span class="cnt">${fmtNum(f.count)} files · ${humanSize(f.size)}</span></div>`;
+    });
+  });
+  html += '</div>';
+  wrap.innerHTML = html;
+  document.getElementById('organizeApplyBtn').onclick = () => {
+    if (!confirm(`Move ${res.total_files} file(s) into ${target}?\n\nThis is revertable via "Revert last move".`)) return;
+    runOp('organize', 'Organizing files…', '/api/organize/apply/start', {plan_job_id: planJobId}, onOrganizeDone);
+  };
+}
+function onOrganizeDone(job) {
+  document.getElementById('organizePlan').innerHTML = '';
+  document.getElementById('organizeMsg').style.color = 'var(--ok)';
+  document.getElementById('organizeMsg').textContent = `Organized ${fmtNum(job.ok || 0)} file(s).` + ((job.failed || 0) ? ` ${fmtNum(job.failed)} failed.` : '');
+  refreshRevertBtn();
+}
+
+// --- Fix dates & names ----------------------------------------------------
+const FIX_PER_PAGE = 100;
+const FIX_SOURCE = {exif: 'photo metadata (EXIF)', video: 'video metadata', takeout: 'Google Takeout .json', name: 'the file name'};
+const FIX_FILTERS = [
+  ['all', 'All'], ['modified', 'Wrong modified date'], ['created', 'Wrong created date'],
+  ['name', 'Wrong date in name'], ['ext', 'Wrong extension'], ['undated', 'No date in name'],
+];
+state.fix = { jobId: null, items: [], filter: 'all', page: 1, selected: new Set(), fixed: new Map(), lastCheck: null };
+
+function fixKinds() {
+  return {
+    dates: document.getElementById('fixDoDates') ? document.getElementById('fixDoDates').checked : true,
+    names: document.getElementById('fixDoNames') ? document.getElementById('fixDoNames').checked : true,
+    ext: document.getElementById('fixDoExt') ? document.getElementById('fixDoExt').checked : true,
+  };
+}
+function fmtWhen(ts, dayOnly) {
+  if (ts == null) return 'unknown';
+  const d = new Date(ts * 1000);
+  const opts = dayOnly ? {year: 'numeric', month: 'short', day: 'numeric'}
+    : {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'};
+  return d.toLocaleString(undefined, opts);
+}
+// Same name the server will use (media_dates.name_for): YYYYMMDD_HHMMSS.
+function fixStem(item) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(item.orig.wall);
+  return m ? `${m[1]}${m[2]}${m[3]}_${m[4]}${m[5]}${m[6]}` : null;
+}
+const PHONE_LABEL = {iphone: 'iPhone', samsung: 'Samsung'};
+function fixNewName(item) {
+  const k = fixKinds();
+  const dot = item.name.lastIndexOf('.');
+  let stem = dot > 0 ? item.name.slice(0, dot) : item.name;
+  let ext = dot > 0 ? item.name.slice(dot) : '';
+  const iss = item.issues;
+  if (k.names && (iss.includes('name') || iss.includes('undated'))) stem = fixStem(item) || stem;
+  if (k.ext && iss.includes('ext') && item.new_ext) ext = item.new_ext;
+  const name = stem + ext;
+  return name === item.name ? null : name;
+}
+function fixDoes(item) {
+  // Does this file have anything the currently ticked fix kinds would change?
+  const k = fixKinds(), iss = item.issues;
+  return (k.dates && (iss.includes('modified') || iss.includes('created'))) ||
+         (k.names && (iss.includes('name') || iss.includes('undated'))) ||
+         (k.ext && iss.includes('ext'));
+}
+function fixView() {
+  const f = state.fix.filter;
+  return f === 'all' ? state.fix.items : state.fix.items.filter(i => i.issues.includes(f));
+}
+function fixRoots() { return organizeRoots(); }
+
+async function refreshFixUndo() {
+  try {
+    const d = await (await fetch('/api/fixinfo/log')).json();
+    const btn = document.getElementById('fixUndoBtn');
+    if (d.batches > 0) {
+      btn.style.display = '';
+      btn.textContent = `Undo last fix (${fmtNum(d.last_count)} file${d.last_count === 1 ? '' : 's'})`;
+      btn.dataset.batches = d.batches;
+    } else {
+      btn.style.display = 'none';
+    }
+  } catch (e) { /* offline */ }
+}
+
+function fixCheckOptions() {
+  return {
+    dates: document.getElementById('fixChkDates').checked,
+    names: document.getElementById('fixChkNames').checked,
+    ext: document.getElementById('fixChkExt').checked,
+    undated: document.getElementById('fixChkUndated').checked,
+  };
+}
+async function startFixCheck() {
+  const msg = document.getElementById('fixMsg');
+  const roots = fixRoots();
+  const check = fixCheckOptions();
+  if (!roots.length) { msg.style.color = 'var(--danger)'; msg.textContent = 'Add folder(s) in step 1 above (or tick a cached scan) first.'; return; }
+  if (!Object.values(check).some(Boolean)) { msg.style.color = 'var(--danger)'; msg.textContent = 'Tick at least one thing to check.'; return; }
+  document.getElementById('fixResults').innerHTML = '';
+  const btn = document.getElementById('fixCheckBtn');
+  btn.disabled = true;
+  msg.style.color = 'var(--muted)'; msg.textContent = 'Checking…';
+  let start;
+  try {
+    start = await (await fetch('/api/fixinfo/check/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({roots, check})})).json();
+  } catch (e) { btn.disabled = false; msg.style.color = 'var(--danger)'; msg.textContent = 'Could not reach the app.'; return; }
+  if (start.error) { btn.disabled = false; msg.style.color = 'var(--danger)'; msg.textContent = start.error; return; }
+  const jid = start.job_id;
+  state.fix.jobId = jid;
+  state.fix.lastCheck = {roots, check};
+  const poll = setInterval(async () => {
+    let s;
+    try { s = await (await fetch('/api/fixinfo/check/status/' + jid)).json(); } catch (e) { return; }
+    if (s.status !== 'done') msg.textContent = `Checking… ${fmtNum(s.found || 0)} files read`;
+    if (s.status === 'done' || s.status === 'error' || s.status === 'cancelled') {
+      clearInterval(poll);
+      btn.disabled = false;
+      if (s.status !== 'done') { msg.style.color = 'var(--danger)'; msg.textContent = 'Error: ' + (s.error || s.status); return; }
+      let res;
+      try { res = await (await fetch('/api/fixinfo/check/result/' + jid)).json(); }
+      catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = 'Could not load the results.'; return; }
+      state.fix.items = res.items || [];
+      state.fix.selected = new Set();
+      state.fix.fixed = new Map();
+      state.fix.filter = 'all';
+      state.fix.page = 1;
+      msg.style.color = 'var(--muted)';
+      msg.textContent = `Checked ${fmtNum(res.checked)} photo(s) & video(s): ${fmtNum(state.fix.items.length)} need fixing` +
+        (res.no_date ? ` · ${fmtNum(res.no_date)} have no date information anywhere, so they're left alone` : '') + '.';
+      state.fix.counts = res.counts || {};
+      renderFixResults();
+    }
+  }, 400);
+}
+
+function issueLines(item) {
+  const o = item.orig, out = [];
+  const src = o ? FIX_SOURCE[o.source] || o.source : '';
+  const dayOnly = o && !o.has_time;
+  if (item.issues.includes('modified'))
+    out.push(`<span class="kind">Modified</span> <span class="old">${escapeHtml(fmtWhen(item.mtime))}</span> → <span class="new">${escapeHtml(fmtWhen(o.ts, false))}</span>`);
+  if (item.issues.includes('created'))
+    out.push(`<span class="kind">Created</span> <span class="old">${escapeHtml(fmtWhen(item.birth))}</span> → <span class="new">${escapeHtml(fmtWhen(o.ts, false))}</span>`);
+  if (item.issues.includes('name'))
+    out.push(`<span class="kind">Name</span> says ${escapeHtml(item.name_date)}, but it was taken ${escapeHtml(fmtWhen(o.ts, dayOnly))}`);
+  if (item.issues.includes('undated'))
+    out.push(`<span class="kind">Name</span> has no date`);
+  if (item.issues.includes('ext'))
+    out.push(`<span class="kind">Type</span> it's really a ${escapeHtml(item.format)} file, not ${escapeHtml(item.name.slice(item.name.lastIndexOf('.')))}`);
+  if (item.phone) out.push(`<span class="kind">Name</span> kept as is (${PHONE_LABEL[item.phone] || item.phone} ${item.is_img ? 'photo' : 'video'})`);
+  const nn = fixNewName(item);
+  if (nn) out.push(`<span class="kind">New name</span> <b>${escapeHtml(nn)}</b>`);
+  if (o) out.push(`<span class="kind">Source</span> original date from ${escapeHtml(src)}` +
+    (dayOnly ? ' (day only, so the time is set to 12:00)' : '') +
+    (o.source === 'exif' && !o.tz_known ? ' · no time zone recorded, so this computer\'s zone is used' : ''));
+  return out.map(l => `<div class="fix-issue">${l}</div>`).join('');
+}
+
+function renderFixResults() {
+  const wrap = document.getElementById('fixResults');
+  const items = state.fix.items;
+  if (!items.length) { wrap.innerHTML = '<p class="muted">Everything matches — nothing to fix. 🎉</p>'; return; }
+  const counts = {all: items.length};
+  items.forEach(i => i.issues.forEach(k => { counts[k] = (counts[k] || 0) + 1; }));
+  const view = fixView();
+  const pages = Math.max(1, Math.ceil(view.length / FIX_PER_PAGE));
+  state.fix.page = Math.min(state.fix.page, pages);
+  const pageItems = view.slice((state.fix.page - 1) * FIX_PER_PAGE, state.fix.page * FIX_PER_PAGE);
+  const selectable = view.filter(i => !state.fix.fixed.has(i.path) && fixDoes(i));
+  const k = fixKinds();
+  let html = '<div class="filterbar" style="margin-top:4px; border-top:none; padding-top:0;">' +
+    FIX_FILTERS.filter(([key]) => key === 'all' || counts[key]).map(([key, label]) =>
+      `<button class="filter-btn${state.fix.filter === key ? ' active' : ''}" data-fixfilter="${key}">${label}<span class="cnt">${fmtNum(counts[key] || 0)}</span></button>`).join('') +
+    '</div>';
+  html += `<div class="fix-toolbar">
+      <label><input type="checkbox" id="fixSelAll"${selectable.length ? '' : ' disabled'}> Select all ${fmtNum(selectable.length)} in this view</label>
+      <div class="fix-kinds">
+        <span class="muted">Fix:</span>
+        <label><input type="checkbox" id="fixDoDates"${k.dates ? ' checked' : ''}> dates</label>
+        <label><input type="checkbox" id="fixDoNames"${k.names ? ' checked' : ''}> names</label>
+        <label><input type="checkbox" id="fixDoExt"${k.ext ? ' checked' : ''}> extensions</label>
+        <button class="btn btn-sm" id="fixApplyBtn">Fix selected (0)</button>
+      </div>
+    </div>
+    <div class="fix-list">`;
+  pageItems.forEach(item => {
+    const fixedTo = state.fix.fixed.get(item.path);
+    const can = !fixedTo && fixDoes(item);
+    const enc = encodeURIComponent(fixedTo || item.path);
+    const thumb = item.is_img
+      ? `<img class="thumb" loading="lazy" src="/api/thumbnail?path=${enc}" data-large="/api/preview?path=${enc}&max=1600" alt="">`
+      : `<div class="vid-icon" data-video="/api/file?path=${enc}">🎬</div>`;
+    const sep = Math.max(item.path.lastIndexOf('/'), item.path.lastIndexOf('\\'));
+    html += `<div class="file-row${fixedTo ? ' fixed' : ''}">
+        <input type="checkbox" data-fixpath="${escapeHtml(item.path)}"${state.fix.selected.has(item.path) ? ' checked' : ''}${can ? '' : ' disabled'}>
+        ${thumb}
+        <div class="file-info">
+          <div class="path">${escapeHtml(item.name)}${fixedTo ? '<span class="tag-status fixed">Fixed</span>' : ''}</div>
+          <div class="meta">${escapeHtml(item.path.slice(0, sep + 1))}${fixedTo && fixedTo !== item.path ? ' · now <b>' + escapeHtml(fixedTo.slice(sep + 1)) + '</b>' : ''}</div>
+          ${fixedTo ? '' : issueLines(item)}
+        </div>
+      </div>`;
+  });
+  html += '</div>';
+  if (pages > 1) html += `<div class="pager">
+      <button class="btn secondary btn-sm" id="fixPrev"${state.fix.page <= 1 ? ' disabled' : ''}>‹ Prev</button>
+      <span class="muted">Page ${state.fix.page} of ${pages}</span>
+      <button class="btn secondary btn-sm" id="fixNext"${state.fix.page >= pages ? ' disabled' : ''}>Next ›</button></div>`;
+  wrap.innerHTML = html;
+
+  wrap.querySelectorAll('[data-fixfilter]').forEach(b => b.onclick = () => {
+    state.fix.filter = b.dataset.fixfilter; state.fix.page = 1; renderFixResults();
+  });
+  // Ticking boxes only updates the counts - redrawing would reload every thumbnail.
+  wrap.querySelectorAll('input[data-fixpath]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) state.fix.selected.add(cb.dataset.fixpath); else state.fix.selected.delete(cb.dataset.fixpath);
+    updateFixToolbar(selectable);
+  });
+  document.getElementById('fixSelAll').onchange = (e) => {
+    selectable.forEach(i => { if (e.target.checked) state.fix.selected.add(i.path); else state.fix.selected.delete(i.path); });
+    wrap.querySelectorAll('input[data-fixpath]:not(:disabled)').forEach(cb => { cb.checked = e.target.checked; });
+    updateFixToolbar(selectable);
+  };
+  ['fixDoDates', 'fixDoNames', 'fixDoExt'].forEach(id => { document.getElementById(id).onchange = () => {
+    // Drop selections that the new fix kinds would no longer change.
+    state.fix.items.forEach(i => { if (!fixDoes(i)) state.fix.selected.delete(i.path); });
+    renderFixResults();
+  }; });
+  wrap.querySelectorAll('img[data-large]').forEach(img => img.onclick = () => openLightbox(img.dataset.large));
+  wrap.querySelectorAll('[data-video]').forEach(v => v.onclick = () => window.open(v.dataset.video, '_blank'));
+  if (document.getElementById('fixPrev')) {
+    document.getElementById('fixPrev').onclick = () => { state.fix.page--; renderFixResults(); document.getElementById('fixCard').scrollIntoView(); };
+    document.getElementById('fixNext').onclick = () => { state.fix.page++; renderFixResults(); document.getElementById('fixCard').scrollIntoView(); };
+  }
+  document.getElementById('fixApplyBtn').onclick = applyFixes;
+  updateFixToolbar(selectable);
+}
+function updateFixToolbar(selectable) {
+  const selCount = state.fix.items.filter(i => state.fix.selected.has(i.path) && !state.fix.fixed.has(i.path) && fixDoes(i)).length;
+  const apply = document.getElementById('fixApplyBtn');
+  apply.textContent = `Fix selected (${fmtNum(selCount)})`;
+  apply.disabled = selCount === 0 || !Object.values(fixKinds()).some(Boolean);
+  const all = document.getElementById('fixSelAll');
+  all.checked = selectable.length > 0 && selectable.every(i => state.fix.selected.has(i.path));
+}
+
+function applyFixes() {
+  const k = fixKinds();
+  const items = state.fix.items.filter(i => state.fix.selected.has(i.path) && !state.fix.fixed.has(i.path) && fixDoes(i));
+  if (!items.length) return;
+  const what = [k.dates && 'file dates', k.names && 'names', k.ext && 'extensions'].filter(Boolean).join(', ');
+  if (!confirm(`Update ${what} for ${items.length} file(s)?\n\nOnly dates and names change, not the photos or videos themselves. You can undo it with "Undo last fix".`)) return;
+  const check = state.fix.lastCheck ? state.fix.lastCheck.check : fixCheckOptions();
+  runOp('fix', 'Fixing dates & names…', '/api/fixinfo/apply/start', {
+    paths: items.map(i => i.path), fix: k, undated: !!check.undated,
+  }, onFixDone);
+}
+function onFixDone(job) {
+  (job.fixed || []).forEach(f => { state.fix.fixed.set(f.path, f.new_path); state.fix.selected.delete(f.path); });
+  const msg = document.getElementById('fixMsg');
+  msg.style.color = (job.failed || 0) ? 'var(--warn)' : 'var(--ok)';
+  msg.textContent = `Fixed ${fmtNum(job.ok || 0)} file(s).` + ((job.failed || 0) ? ` ${fmtNum(job.failed)} could not be fixed (see the log).` : '');
+  renderFixResults();
+  refreshFixUndo();
+}
+function onUnfixDone(job) {
+  const msg = document.getElementById('fixMsg');
+  msg.style.color = (job.failed || 0) ? 'var(--warn)' : 'var(--ok)';
+  msg.textContent = `Restored ${fmtNum(job.ok || 0)} file(s) to their previous dates and names.` +
+    ((job.failed || 0) ? ` ${fmtNum(job.failed)} could not be restored (see the log).` : '');
+  refreshFixUndo();
+  // The list on screen is out of date now - check again so it's accurate.
+  if (state.fix.lastCheck) { document.getElementById('fixResults').innerHTML = ''; setTimeout(startFixCheck, 300); }
+}
+document.getElementById('fixCheckBtn').addEventListener('click', startFixCheck);
+document.getElementById('fixUndoBtn').addEventListener('click', () => {
+  if (!confirm('Put back the previous dates and names for the files changed by the last fix?')) return;
+  runOp('unfix', 'Undoing last fix…', '/api/fixinfo/undo/start', {}, onUnfixDone);
+});
+
+renderChips();
+refreshCacheList();
+refreshRevertBtn();
+refreshFixUndo();
+</script>
+</body>
+</html>
