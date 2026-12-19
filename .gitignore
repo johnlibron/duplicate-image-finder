@@ -1,0 +1,21 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# OS clutter
+.DS_Store
+Thumbs.db
+
+# Local app data: hash caches, move log, private settings - machine-specific
+# and full of personal file paths, never commit them.
+.dif_cache/
+.hash_cache.json
+.dif_move_log.json
+.dif_move_log.json.tmp
+.dif_generic_folders.txt
+unreverted_files.txt
+
+# Claude Code local settings
+.claude/settings.local.json

@@ -26,7 +26,13 @@ run.bat
 
 Either script creates a `venv/` folder the first time you run it, installs
 the dependencies into it, and starts the app. Later runs reuse the same
-venv (skipping the install step) and just launch the app.
+venv (skipping the install step) and just launch the app. If an earlier
+install was interrupted, the script notices the missing packages and
+installs them again.
+
+A `venv/` only works on the operating system that created it. If you copy
+the folder between Windows and macOS/Linux, the script will tell you to
+delete `venv/` so it can build a fresh one for this machine.
 
 If you'd rather do it by hand:
 
@@ -57,7 +63,9 @@ in `requirements.txt` — no extra step needed.
    - *Only scan actual photos* (on by default) — skips app icons, favicons,
      UI sprites, and cached thumbnails, plus known non-photo folders
      (`node_modules`, `AppData`, `Program Files`, caches, etc.), so results
-     only show your real pictures.
+     only show your real pictures. Images under 150px are skipped; a name
+     like `icon`/`logo`/`avatar` only counts when the image is also under
+     1024px, so a real photo called `Silicon Valley.jpg` is still scanned.
    - *Detect visually similar photos* — finds resized, re-compressed, or
      lightly edited copies of the same photo, not just byte-identical files.
      Uses perceptual hashing (pHash); the sensitivity slider controls how
@@ -83,11 +91,31 @@ in `requirements.txt` — no extra step needed.
 5. **Delete, move, or export** — check the files you want to act on. Click
    "Delete Selected" for a confirmation dialog with the file count and space
    to be freed before anything is removed (this is permanent, not a move to
-   trash/recycle bin). Or click "Move Selected…" to relocate the checked
-   files into a different folder instead — type a path or click "Browse…"
-   to pick one; if a file with the same name already exists there, the moved
-   copy is renamed (e.g. `photo (1).jpg`) rather than overwriting it. Click
-   "Export CSV" for a report you can review or archive.
+   trash/recycle bin). If your selection includes *every* remaining copy in
+   a group, the dialog warns you that no copy of that photo would be left.
+   Or click "Move Selected…" to relocate the checked files into a different
+   folder instead — type a path or click "Browse…" to pick one; if a file
+   with the same name already exists there, the moved copy is renamed (e.g.
+   `photo (1).jpg`) rather than overwriting it. Moves can be undone with
+   "Revert moved files". The move dialog suggests the last folder you moved
+   to, or `~/DuplicatesToReview` the first time (set the `DIF_MOVE_DEST`
+   environment variable to change that default). Click "Export CSV" for a
+   report you can review or archive.
+
+## Organize into folders
+
+The "Organize into folders" card moves media from the selected folders into
+`<target>/<Year>/<YYYY-MM> <Event>` folders. The date comes from the
+filename (`IMG_20190512_…`), then the photo's EXIF capture date, then the
+file's modified time; files with no trustworthy date go to `_Unknown date`.
+The event name is taken from the deepest meaningful folder the file was in
+(`Singapore [July 2017]` → `Singapore`), skipping generic names like
+`DCIM`, `Camera`, `WhatsApp`, or phone-model folders. Preview the plan
+first; applying it is revertable like any other move.
+
+To treat more folder names as generic (for example a folder named after
+the person whose phone it came from), list them, one per line, in
+`.dif_generic_folders.txt` next to `app.py`. That file is git-ignored.
 
 ## Rescans are faster automatically
 
@@ -119,7 +147,9 @@ folder rebuilds its cache from scratch.
 `move_cached_duplicates.py` is a standalone script (Windows batch wrapper:
 `move_cached_duplicates.bat`) that reuses everything already in `.dif_cache/`
 to move exact duplicates straight to a folder of your choice, without
-opening the browser app. It merges *every* cache file it finds, so unlike a
+opening the browser app. Its moves are recorded in the same move log as the
+app's, so "Revert moved files" in the app can undo them (pass `--no-log` to
+skip that). It merges *every* cache file it finds, so unlike a
 single scan in the app, it also catches duplicates between two different
 scans (e.g. the same photo saved under both a "Pictures" folder and an
 "iPhone backup" folder you scanned separately).
@@ -159,6 +189,11 @@ A couple of things worth knowing:
 - Name collisions at the destination are handled the same way as "Move
   Selected…" in the app: renamed to `photo (1).jpg`, `photo (2).jpg`, etc.,
   never overwritten.
+- Copies already inside the destination folder (from an earlier run) are
+  ignored, so the last copy in your library is never moved out. Two cached
+  paths that point at the same physical file (a symlink, hard link, or a
+  different letter case on Windows/macOS drives) aren't treated as
+  duplicates of each other. Empty files are ignored.
 
 ## Notes & limitations
 
@@ -171,10 +206,13 @@ A couple of things worth knowing:
   + known junk folders). It can occasionally skip a genuinely small photo,
   or (rarely) let through a large graphic that isn't a photo. Turn off
   "Only scan actual photos" if you want everything included.
-- For very large photo collections (30,000+ images) in a single scan,
-  similarity comparison switches to a faster approximate mode (bucketing by
-  hash prefix) that may miss a small number of borderline matches, in
-  exchange for not taking hours to run.
+- Similar-photo comparison is exact at any library size: every photo's hash
+  is compared against every other one (vectorised with numpy, so tens of
+  thousands of photos take seconds, not hours).
+- The same file reached through two paths (symlink, hard link, or a
+  different letter case on a case-insensitive drive) is counted once, so it
+  is never reported as a duplicate of itself. Empty (0-byte) files are
+  skipped.
 - Deletion is permanent (`os.remove`) — files are not sent to the system
   trash/recycle bin. Review selections carefully before confirming. If you'd
   rather not delete anything yet, use "Move Selected…" to set duplicates
@@ -188,3 +226,6 @@ A couple of things worth knowing:
   system, use the path input field instead.
 - The scan reads files to hash them but never modifies anything except
   files you explicitly select for deletion or move.
+- The app only listens on `127.0.0.1:5050` and rejects requests from other
+  websites open in your browser (checked via the `Host` and `Origin`
+  headers), so a web page can't use it to read or delete your files.
