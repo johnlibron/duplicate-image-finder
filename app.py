@@ -19,6 +19,7 @@ import uuid
 import shutil
 import ctypes
 import hashlib
+import plistlib
 import string
 import threading
 import datetime
@@ -68,11 +69,27 @@ ICON_HINT_MAX_DIMENSION = 1024
 # Directories that are never someone's photo library - skip them outright
 # so app/system clutter never shows up as "duplicate photos".
 JUNK_DIR_NAMES = {
+    # any OS
     "node_modules", ".git", ".svn", "__pycache__", ".cache", ".thumbnails",
-    "@eadir", ".trash", "$recycle.bin", "system volume information",
-    "program files", "program files (x86)", "programdata", "windows",
-    "appdata", "site-packages", "dist-info", "egg-info",
+    "@eadir", ".trash", "site-packages", "dist-info", "egg-info",
+    # Windows
+    "$recycle.bin", "system volume information",
+    "program files", "program files (x86)", "programdata", "windows", "appdata",
+    # macOS (most system folders start with "." and are skipped anyway)
+    ".trashes", ".spotlight-v100", ".fseventsd", ".documentrevisions-v100",
+    ".temporaryitems", "backups.backupdb",
 }
+# macOS packages: folders that look like single files in Finder. A Photos or
+# Lightroom library holds originals PLUS its own thumbnails and previews, which
+# would all show up as "duplicates" - and deleting files inside one corrupts
+# it. App bundles are full of icons. Skip them unless added as a scan root.
+JUNK_DIR_SUFFIXES = (
+    ".photoslibrary", ".photolibrary", ".aplibrary", ".lrdata", ".lrlibrary",
+    ".app", ".bundle", ".framework", ".backup",
+)
+# The per-user equivalent of Windows' AppData: caches, app data, mail
+# attachments. A folder named "Library" anywhere else is left alone.
+HOME_LIBRARY = os.path.normcase(os.path.join(os.path.expanduser("~"), "Library"))
 
 PORT = 5050
 
@@ -131,57 +148,111 @@ CACHE_INDEX_PATH = os.path.join(CACHE_DIR, "index.json")
 CACHE_LOCK = threading.Lock()
 
 
-# --- Windows volume identity (drive-letter auto-remap) -------------------
-# External drives can come back under a different letter (D: -> E:). We tag
-# each cache and move batch with the volume SERIAL of the drives involved, so
-# we can find wherever that same physical volume is mounted now and remap the
-# stored paths' drive letter. On non-Windows these all no-op gracefully.
-def drive_of(path):
-    """'D:' from 'D:\\a\\b', or '' if the path has no drive letter."""
-    if len(path) >= 2 and path[1] == ":":
+# --- External-drive identity (auto-remap when a drive's path changes) -----
+# External drives don't always come back at the same path:
+#   - Windows: a drive can get a different letter (D: -> E:).
+#   - macOS: a drive mounts at /Volumes/<name>, which changes if it's renamed
+#     or if another drive with the same name is already plugged in
+#     ("/Volumes/My Passport 1").
+# Each cache and move batch is tagged with the ID of the volumes involved (the
+# volume serial on Windows, the volume UUID on macOS), so we can find wherever
+# that same physical volume is mounted now and rewrite the stored paths.
+# Paths on the system drive, and platforms without either ID, are left as-is.
+MAC_VOLUMES_DIR = "/Volumes"
+
+
+def volume_root(path):
+    """The part of a path that names its external volume: 'D:' for
+    'D:\\a\\b', '/Volumes/My Passport' for '/Volumes/My Passport/a', or ''
+    when the path isn't on a drive letter or a /Volumes mount."""
+    if not isinstance(path, str):
+        return ""
+    if len(path) >= 2 and path[1] == ":" and path[0].isalpha():
         return path[:2].upper()
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[0] == "" and parts[1] == "Volumes" and parts[2]:
+        return f"{MAC_VOLUMES_DIR}/{parts[2]}"
     return ""
 
 
-def swap_drive(path, new_letter):
-    """Replace the leading 'X:' of path with new_letter (e.g. 'E:')."""
-    if len(path) >= 2 and path[1] == ":":
-        return new_letter + path[2:]
+def swap_volume(path, old_root, new_root):
+    """Replace path's leading old_root ('D:' or '/Volumes/Old') with new_root."""
+    if old_root and path[:len(old_root)].upper() == old_root.upper():
+        return new_root + path[len(old_root):]
     return path
 
 
-def volume_serial(drive_letter):
-    """Volume serial number for a drive like 'D:' (stable across re-plugs and
-    letter changes). None if it can't be read / not on Windows."""
-    if not drive_letter:
-        return None
+_MAC_UUID_CACHE = {}  # (mount path, st_dev) -> UUID; st_dev changes per mount
+
+
+def _mac_volume_uuid(root):
     try:
-        serial = ctypes.c_ulong(0)
-        ok = ctypes.windll.kernel32.GetVolumeInformationW(
-            ctypes.c_wchar_p(drive_letter + "\\"), None, 0,
-            ctypes.byref(serial), None, None, None, 0)
-        return serial.value if ok else None
-    except Exception:
-        return None  # non-Windows or unreadable
+        key = (root, os.stat(root).st_dev)
+    except OSError:
+        return None
+    if key in _MAC_UUID_CACHE:
+        return _MAC_UUID_CACHE[key]
+    uuid_str = None
+    try:
+        out = subprocess.run(["diskutil", "info", "-plist", root],
+                             capture_output=True, timeout=10)
+        if out.returncode == 0:
+            uuid_str = plistlib.loads(out.stdout).get("VolumeUUID") or None
+    except (OSError, ValueError, subprocess.SubprocessError, plistlib.InvalidFileException):
+        uuid_str = None
+    _MAC_UUID_CACHE[key] = uuid_str
+    return uuid_str
 
 
-def drive_serials():
-    """{serial: 'X:'} for every currently-mounted drive letter."""
+def volume_serial(root):
+    """A stable ID for the volume at root ('D:' or '/Volumes/Name'): the
+    volume serial number on Windows, the volume UUID on macOS. It survives
+    re-plugging, letter changes and renames. None if it can't be read."""
+    if not root:
+        return None
+    if len(root) == 2 and root[1] == ":":
+        try:
+            serial = ctypes.c_ulong(0)
+            ok = ctypes.windll.kernel32.GetVolumeInformationW(
+                ctypes.c_wchar_p(root + "\\"), None, 0,
+                ctypes.byref(serial), None, None, None, 0)
+            return serial.value if ok else None
+        except Exception:
+            return None  # not on Windows, or unreadable
+    if sys.platform == "darwin" and root.startswith(MAC_VOLUMES_DIR + "/"):
+        return _mac_volume_uuid(root)
+    return None
+
+
+def mounted_volumes():
+    """{volume ID: root} for every external volume mounted right now."""
     out = {}
-    for c in string.ascii_uppercase:
-        root = f"{c}:\\"
-        if os.path.exists(root):
-            s = volume_serial(f"{c}:")
+    if sys.platform.startswith("win"):
+        for c in string.ascii_uppercase:
+            if os.path.exists(f"{c}:\\"):
+                s = volume_serial(f"{c}:")
+                if s is not None:
+                    out[s] = f"{c}:"
+    elif sys.platform == "darwin":
+        try:
+            names = os.listdir(MAC_VOLUMES_DIR)
+        except OSError:
+            names = []
+        for name in names:
+            root = f"{MAC_VOLUMES_DIR}/{name}"
+            if os.path.islink(root):
+                continue  # "Macintosh HD" -> / (the system drive)
+            s = volume_serial(root)
             if s is not None:
-                out[s] = f"{c}:"
+                out[s] = root
     return out
 
 
 def volumes_for_paths(paths):
-    """{'D:': serial, ...} for the drive letters used by the given paths."""
+    """{root: volume ID, ...} for the external volumes used by the paths."""
     vols = {}
     for p in paths:
-        d = drive_of(p)
+        d = volume_root(p)
         if d and d not in vols:
             s = volume_serial(d)
             if s is not None:
@@ -190,22 +261,22 @@ def volumes_for_paths(paths):
 
 
 def remap_path(path, volumes, serials=None):
-    """If path's drive letter now points at a different volume, move it to
-    whatever letter currently holds the serial it was recorded under. Returns
-    the path unchanged when no remap is needed/possible."""
+    """If the volume path was recorded on is now mounted somewhere else (a new
+    drive letter, or a new /Volumes name), rewrite path to that location.
+    Returns the path unchanged when no remap is needed/possible."""
     if not volumes:
         return path
-    d = drive_of(path)
+    d = volume_root(path)
     if not d:
         return path
     recorded_serial = volumes.get(d)
     if recorded_serial is None:
         return path
     if serials is None:
-        serials = drive_serials()
-    cur_letter = serials.get(recorded_serial)
-    if cur_letter and cur_letter != d:
-        return swap_drive(path, cur_letter)
+        serials = mounted_volumes()
+    cur_root = serials.get(recorded_serial)
+    if cur_root and cur_root != d:
+        return swap_volume(path, d, cur_root)
     return path
 
 
@@ -269,30 +340,31 @@ def save_cache_index(index):
 
 
 def _roots_signature(roots, vols):
-    """A drive-letter-independent fingerprint of a root set: sorted
-    (volume-serial, path-without-drive) pairs. Returns None if any root's
-    volume serial is unknown (so we don't risk a wrong match)."""
+    """A mount-point-independent fingerprint of a root set: sorted
+    (volume ID, path-inside-the-volume) pairs. Returns None if any root's
+    volume ID is unknown (so we don't risk a wrong match)."""
     sig = []
     for r in roots:
-        d = drive_of(r)
-        serial = vols.get(d) if vols else None
+        r = os.path.normpath(r)
+        d = volume_root(r)
+        serial = vols.get(d) if (vols and d) else None
         if serial is None:
             return None
-        sig.append((serial, os.path.normpath(r)[2:].lower()))
+        sig.append((str(serial), r[len(d):].replace("\\", "/").lower()))
     return sorted(sig)
 
 
 def try_migrate_cache(roots, target_cache_id):
     """If this root set is the same physical volume(s) as a previously-cached
-    scan that used different drive letters, migrate that cache to the current
-    letters (rewrite every path + the index entry) and return its data.
+    scan that used different drive letters or /Volumes names, migrate that
+    cache to the current mount points (rewrite every path + the index entry) and return its data.
     Returns None when there's nothing to migrate."""
     cur_vols = volumes_for_paths(roots)
     cur_sig = _roots_signature(roots, cur_vols)
     if not cur_sig:
         return None
     index = load_cache_index()
-    serials = drive_serials()
+    serials = mounted_volumes()
     for old_id, meta in list(index.items()):
         if old_id == target_cache_id:
             continue
@@ -497,7 +569,7 @@ def revert_moves(job, targets):
     """Move each (batch, move) in targets back from its 'to' path to its
     original 'from' path, then drop the reverted moves from the log. Moves
     that fail stay in the log so a retry can finish them."""
-    serials = drive_serials() if any(b.get("volumes") for b, _ in targets) else None
+    serials = mounted_volumes() if any(b.get("volumes") for b, _ in targets) else None
     job["status"] = "running"
     job["total"] = len(targets)
     failed, restored, done_keys = [], [], set()
@@ -777,8 +849,10 @@ def build_organize_plan(job, roots, target_root):
     folders = {}  # target_dir -> {count, size}
     for root in roots:
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if not d.startswith(".") and not is_junk_dir(d)]
+            dirnames[:] = [d for d in dirnames if not d.startswith(".") and not is_junk_dir(d, dirpath)]
             for fn in filenames:
+                if is_junk_file(fn):
+                    continue
                 ext = os.path.splitext(fn)[1].lower()
                 if ext not in IMAGE_EXTS and ext not in VIDEO_EXTS:
                     continue
@@ -1190,8 +1264,18 @@ def link_similar(phashes, threshold, uf, should_cancel=None):
             raise Cancelled()
 
 
-def is_junk_dir(name):
-    return name.lower() in JUNK_DIR_NAMES
+def is_junk_dir(name, parent=None):
+    low = name.lower()
+    if low in JUNK_DIR_NAMES or low.endswith(JUNK_DIR_SUFFIXES):
+        return True
+    return parent is not None and os.path.normcase(os.path.join(parent, name)) == HOME_LIBRARY
+
+
+def is_junk_file(name):
+    """macOS writes '._<name>' metadata files (AppleDouble) next to every file
+    on exFAT/FAT drives, with the same extension - e.g. '._IMG_0001.jpg'.
+    They're 4 KB of metadata, not photos."""
+    return name.startswith("._")
 
 
 def run_scan(job_id, roots, options):
@@ -1245,8 +1329,10 @@ def run_scan(job_id, roots, options):
         seen_paths = set()  # dedupe: overlapping roots must not list a file twice
         for root in roots:
             for dirpath, dirnames, filenames in os.walk(root):
-                dirnames[:] = [d for d in dirnames if not d.startswith(".") and not is_junk_dir(d)]
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and not is_junk_dir(d, dirpath)]
                 for fn in filenames:
+                    if is_junk_file(fn):
+                        continue
                     ext = os.path.splitext(fn)[1].lower()
                     is_img = ext in IMAGE_EXTS
                     is_vid = ext in VIDEO_EXTS and include_videos
@@ -1630,7 +1716,7 @@ def api_move_log_list():
     per-batch revert manager. `present` = how many of a batch's files are still
     sitting at the destination (i.e. actually revertable right now)."""
     batches = read_move_log()
-    serials = drive_serials()
+    serials = mounted_volumes()
     out = []
     for b in batches:
         moves = b.get("moves", [])
