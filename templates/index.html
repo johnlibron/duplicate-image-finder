@@ -309,6 +309,7 @@
     </div>
     <p class="muted" id="deleteModalSummary"></p>
     <p class="muted" id="deleteModalList" style="max-height:160px; overflow-y:auto; word-break:break-all; font-size:12px;"></p>
+    <p id="deleteModalWarn" style="display:none; color:var(--danger); font-weight:600; font-size:12.5px; word-break:break-word;"></p>
     <p style="color:var(--danger); font-size:12.5px; margin-top:10px;">This cannot be undone &mdash; files are removed from disk, not sent to trash.</p>
     <div class="row" style="justify-content:flex-end; margin-top:14px;">
       <button class="btn secondary btn-sm" id="deleteCancelBtn">Cancel</button>
@@ -355,6 +356,7 @@
       <button class="modal-close" id="deleteFinalCloseBtn">&times;</button>
     </div>
     <p id="deleteFinalSummary" style="font-size:13px;"></p>
+    <p id="deleteFinalWarn" style="display:none; color:var(--danger); font-weight:600; font-size:12.5px; word-break:break-word;"></p>
     <p style="color:var(--danger); font-size:12.5px;">This permanently deletes the files and <b>cannot be undone</b>. Tip: &ldquo;Move Selected&rdquo; instead is reversible via &ldquo;Revert last move&rdquo;.</p>
     <div class="row" style="justify-content:flex-end; margin-top:14px;">
       <button class="btn secondary btn-sm" id="deleteFinalCancelBtn">Cancel</button>
@@ -429,7 +431,7 @@ const state = {
   page: { exact: 1, similar: 1 },
   rendered: { exact: 0, similar: 0 },
   caches: [],
-  moveDest: 'E:\\DuplicatesToReview',
+  moveDest: '',                           // filled from /api/move_log (last or default destination)
   moved: new Set(),                       // paths moved this session (greyed, revertable)
   deleted: new Set(),                     // paths deleted this session (greyed, gone)
   filter: 'all',
@@ -450,9 +452,21 @@ function humanSize(n) {
 // Thousands separators, e.g. 110253 -> "110,253".
 function fmtNum(n) { return Number(n || 0).toLocaleString('en-US'); }
 
+// File and folder names can legally contain <, >, & and quotes on macOS and
+// Linux. Anything from the disk that goes into innerHTML must be escaped, or a
+// file named like an HTML tag would run script inside this app - which can
+// delete files.
+function escapeHtml(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, ch => (
+    {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
+}
+
 function normalizePath(p) {
   if (!p) return p;
   p = p.trim();
+  // Keep the separator on a bare drive root: on Windows "E:" means "the
+  // current folder on drive E", not the whole drive like "E:\" does.
+  if (/^[A-Za-z]:[\/\\]+$/.test(p)) return p.slice(0, 2) + '\\';
   if (p.length > 1) p = p.replace(/[\/\\]+$/, '');
   return p;
 }
@@ -526,10 +540,14 @@ function keepIndex(files) {
 
 // True if `child` is `parent` itself or lives inside it.
 function isSubPath(parent, child) {
-  const pa = parent.replace(/\\/g, '/');
-  const ch = child.replace(/\\/g, '/');
+  let pa = parent.replace(/\\/g, '/');
+  let ch = child.replace(/\\/g, '/');
+  // Windows paths (drive letter) are case-insensitive: E:\Photos == e:\photos
+  if (/^[A-Za-z]:/.test(pa) && /^[A-Za-z]:/.test(ch)) { pa = pa.toLowerCase(); ch = ch.toLowerCase(); }
+  pa = pa.replace(/\/+$/, '');
+  ch = ch.replace(/\/+$/, '');
   if (pa === ch) return true;
-  if (pa === '/') return ch.startsWith('/');
+  if (pa === '') return ch.startsWith('/');   // filesystem root "/"
   return ch.startsWith(pa + '/');
 }
 
@@ -540,7 +558,9 @@ function isSubPath(parent, child) {
 function addRoot(rawPath) {
   const path = normalizePath(rawPath);
   if (!path) return {status: 'invalid'};
-  if (state.roots.includes(path)) return {status: 'duplicate'};
+  if (state.roots.some(r => r === path || (isSubPath(r, path) && isSubPath(path, r)))) {
+    return {status: 'duplicate'};
+  }
 
   const coveringRoot = state.roots.find(r => isSubPath(r, path));
   if (coveringRoot) {
@@ -564,19 +584,19 @@ function removeRoot(path) {
 
 function describeAddResult(path, result) {
   if (result.status === 'covered') {
-    return {text: `Already covered by ${result.by} &mdash; not added again.`, color: 'var(--warn)'};
+    return {text: `Already covered by ${escapeHtml(result.by)} &mdash; not added again.`, color: 'var(--warn)'};
   }
   if (result.status === 'duplicate') {
-    return {text: `Already in the list: ${path}`, color: 'var(--warn)'};
+    return {text: `Already in the list: ${escapeHtml(path)}`, color: 'var(--warn)'};
   }
   if (result.status === 'added') {
     if (result.replaced.length) {
       return {
-        text: `Added ${path} (replaced ${result.replaced.length} folder(s) already inside it: ${result.replaced.join(', ')})`,
+        text: `Added ${escapeHtml(path)} (replaced ${result.replaced.length} folder(s) already inside it: ${escapeHtml(result.replaced.join(', '))})`,
         color: 'var(--ok)',
       };
     }
-    return {text: `Added ${path}`, color: 'var(--ok)'};
+    return {text: `Added ${escapeHtml(path)}`, color: 'var(--ok)'};
   }
   return {text: '', color: 'var(--muted)'};
 }
@@ -590,7 +610,9 @@ function renderChips() {
     state.roots.forEach(r => {
       const chip = document.createElement('div');
       chip.className = 'chip';
-      chip.innerHTML = '<span>' + r + '</span>';
+      const label = document.createElement('span');
+      label.textContent = r;
+      chip.appendChild(label);
       const btn = document.createElement('button');
       btn.textContent = '✕';
       btn.title = 'Remove';
@@ -875,12 +897,22 @@ async function startScan() {
     include_videos: document.getElementById('optVideos').checked,
     extra_cache_ids: extraCacheIds,
   };
-  const res = await fetch('/api/scan/start', {
-    method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({roots, options})
-  });
-  const data = await res.json();
-  if (data.error) { alert(data.error); return; }
+  const restoreForm = () => {
+    document.getElementById('progressSection').style.display = 'none';
+    document.getElementById('folderCard').style.pointerEvents = '';
+    document.getElementById('folderCard').style.opacity = '';
+  };
+  let data;
+  try {
+    const res = await fetch('/api/scan/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({roots, options})
+    });
+    data = await res.json();
+  } catch (e) {
+    data = {error: 'Could not reach the app - is it still running?'};
+  }
+  if (data.error) { restoreForm(); alert(data.error); return; }
   state.jobId = data.job_id;
   state.pollTimer = setInterval(pollStatus, 500);
 }
@@ -891,9 +923,10 @@ function cancelScan() {
 
 async function pollStatus() {
   if (!state.jobId) return;
-  const res = await fetch('/api/scan/status/' + state.jobId);
-  const job = await res.json();
-  if (job.error) return;
+  let job;
+  try { job = await (await fetch('/api/scan/status/' + state.jobId)).json(); }
+  catch (e) { return; }   // app briefly unreachable - try again next tick
+  if (job.error && !job.status) return;
 
   let pct = 0;
   let text = '';
@@ -1226,7 +1259,7 @@ function buildGroupEl(kind, g) {
     const stTag = isMoved ? '<span class="tag-moved">moved</span>'
                 : isDeleted ? '<span class="tag-moved">deleted</span>' : '';
     const resStr = (f.w && f.h) ? ` &middot; ${f.w}×${f.h}` : '';
-    info.innerHTML = `<div class="path">${f.label}${keptTag}${junkTag}${stTag}</div>
+    info.innerHTML = `<div class="path">${escapeHtml(f.label)}${keptTag}${junkTag}${stTag}</div>
       <div class="meta">${humanSize(f.size)}${resStr} &middot; ${dateStr}</div>`;
     row.appendChild(info);
     body.appendChild(row);
@@ -1474,12 +1507,32 @@ function closeDeleteModal() {
   document.getElementById('deleteModalOverlay').classList.remove('open');
 }
 
+// Groups where every copy still on disk is selected - deleting the selection
+// would leave NO copy of that photo at all. "Select all" on a group, or
+// mixing selections across tabs, can get you there by accident.
+function groupsLosingEveryCopy(selected) {
+  if (!state.result) return [];
+  return allGroups().filter(g => {
+    const remaining = g.files.filter(f => !state.deleted.has(f.path) && !state.moved.has(f.path));
+    return remaining.length > 0 && remaining.every(f => selected.has(f.path));
+  });
+}
+
+function setDeleteWarning(elId, groups) {
+  const el = document.getElementById(elId);
+  if (!groups.length) { el.style.display = 'none'; el.textContent = ''; return; }
+  el.style.display = '';
+  el.textContent = `⚠ ${fmtNum(groups.length)} group(s) would have NO copy left - every remaining copy is selected, e.g. `
+    + baseName(groups[0].files[0].path) + '. Deselect one copy per group to keep it.';
+}
+
 document.getElementById('deleteBtn').addEventListener('click', () => {
   const paths = Array.from(state.selected);
   if (paths.length === 0) return;
   const totalSize = selectedTotalSize(paths);
   document.getElementById('deleteModalSummary').textContent =
     `Permanently delete ${fmtNum(paths.length)} file(s), freeing ${humanSize(totalSize)}.`;
+  setDeleteWarning('deleteModalWarn', groupsLosingEveryCopy(state.selected));
   document.getElementById('deleteModalList').textContent =
     paths.slice(0, 8).join('\n') + (paths.length > 8 ? `\n…and ${paths.length - 8} more` : '');
   document.getElementById('deleteModalOverlay').classList.add('open');
@@ -1497,6 +1550,7 @@ document.getElementById('deleteConfirmBtn').addEventListener('click', () => {
   closeDeleteModal();
   document.getElementById('deleteFinalSummary').textContent =
     `You are about to permanently delete ${fmtNum(paths.length)} file(s).`;
+  setDeleteWarning('deleteFinalWarn', groupsLosingEveryCopy(state.selected));
   document.getElementById('deleteFinalOverlay').classList.add('open');
 });
 
@@ -1528,7 +1582,11 @@ function defaultDestForSelection() {
   (state.result && state.result.similar_groups || []).forEach(g => g.files.forEach(f => sim.add(f.path)));
   const sel = Array.from(state.selected);
   const onlySimilar = sel.length > 0 && sel.every(p => sim.has(p));
-  return onlySimilar ? 'E:\\SimilarImagesToReview' : 'E:\\DuplicatesToReview';
+  const base = state.moveDest || '';
+  if (!onlySimilar || !base) return base;
+  // Similar images go to a sibling review folder next to the duplicates one.
+  const m = base.match(/^(.*[\\/])[^\\/]+[\\/]?$/);
+  return m ? m[1] + 'SimilarImagesToReview' : base;
 }
 document.getElementById('moveBtn').addEventListener('click', () => {
   const n = state.selected.size;
@@ -1654,7 +1712,7 @@ function renderRevertMgr(batches) {
     item.innerHTML =
       `<div class="top">
          <div>
-           <div class="dest">📁 ${b.dest || '(unknown destination)'}</div>
+           <div class="dest">📁 ${escapeHtml(b.dest || '(unknown destination)')}</div>
            <div class="sub">${fmtNum(b.count)} file(s) · moved ${timeAgo(b.time)}` +
              (gone > 0 ? ` · <span style="color:var(--warn)">${fmtNum(gone)} no longer at destination</span>` : '') +
            `</div>
@@ -1754,6 +1812,9 @@ document.getElementById('opModalCloseBtn').addEventListener('click', closeOpModa
 
 // Given the paths we submitted, the affected ones = submitted minus failures.
 function affectedFromJob(job) {
+  // Newer servers report exactly which paths succeeded - after a Cancel the
+  // untouched files must not be shown as moved/deleted.
+  if (Array.isArray(job.succeeded)) return job.succeeded;
   const failed = new Set((job.failed_list || []).map(f => f.path));
   return (state.opPaths || []).filter(p => !failed.has(p));
 }
@@ -1785,11 +1846,17 @@ function onDeleteDone(job) {
   rerenderAll();
 }
 function onRevertDone(job) {
-  state.moved = new Set();   // reverted files are back on disk - un-grey everything
+  if (Array.isArray(job.restored)) {
+    job.restored.forEach(p => state.moved.delete(p));   // only what actually came back
+  } else {
+    state.moved = new Set();   // older server: assume everything came back
+  }
   // clear "moved" group tags and re-expand them (deleted stays - those are gone)
   ['exact_groups', 'similar_groups'].forEach(k =>
     (state.result && state.result[k] || []).forEach(g => {
-      if (g._status === 'moved') { g._status = null; g._collapsed = false; }
+      if (g._status === 'moved' && !g.files.some(f => state.moved.has(f.path))) {
+        g._status = null; g._collapsed = false;
+      }
     }));
   rerenderAll();
   refreshRevertBtn();
@@ -1800,9 +1867,13 @@ function revertPaths(paths) {
   runOp('revert', 'Moving files back…', '/api/revert/start', {paths}, onRevertPathsDone);
 }
 function onRevertPathsDone(job) {
-  const failed = new Set((job.failed_list || []).map(f => f.path));
-  // paths we asked to revert are in state.opPaths (set by runOp)
-  (state.opPaths || []).forEach(p => { if (!failed.has(p)) state.moved.delete(p); });
+  if (Array.isArray(job.restored)) {
+    job.restored.forEach(p => state.moved.delete(p));
+  } else {
+    const failed = new Set((job.failed_list || []).map(f => f.path));
+    // paths we asked to revert are in state.opPaths (set by runOp)
+    (state.opPaths || []).forEach(p => { if (!failed.has(p)) state.moved.delete(p); });
+  }
   // clear "moved" tag and re-expand any group that no longer has moved files
   ['exact_groups', 'similar_groups'].forEach(k =>
     (state.result && state.result[k] || []).forEach(g => {
@@ -1868,13 +1939,13 @@ function renderOrganizePlan(res, planJobId, target) {
     (byYear[year] = byYear[year] || []).push({sub: parts.slice(1).join('\\') || parts[0], count: f.count, size: f.size});
   });
   let html = `<div class="org-apply-row">
-      <span class="muted">${fmtNum(res.total_files)} file(s) → ${fmtNum(res.folder_count)} folder(s) under ${target}</span>
+      <span class="muted">${fmtNum(res.total_files)} file(s) → ${fmtNum(res.folder_count)} folder(s) under ${escapeHtml(target)}</span>
       <button class="btn btn-sm" id="organizeApplyBtn">Organize (move files)</button>
     </div><div class="org-plan">`;
   Object.keys(byYear).sort().forEach(year => {
-    html += `<div class="org-year">${year === '_Unknown date' ? '❓ Unknown date' : '📅 ' + year}</div>`;
+    html += `<div class="org-year">${year === '_Unknown date' ? '❓ Unknown date' : '📅 ' + escapeHtml(year)}</div>`;
     byYear[year].sort((a, b) => a.sub.localeCompare(b.sub)).forEach(f => {
-      html += `<div class="org-folder"><span class="name">${f.sub || year}</span><span class="cnt">${fmtNum(f.count)} files · ${humanSize(f.size)}</span></div>`;
+      html += `<div class="org-folder"><span class="name">${escapeHtml(f.sub || year)}</span><span class="cnt">${fmtNum(f.count)} files · ${humanSize(f.size)}</span></div>`;
     });
   });
   html += '</div>';
