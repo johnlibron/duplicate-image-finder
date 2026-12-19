@@ -10,21 +10,33 @@ uploaded anywhere.
 Requires Python 3.9+. Dependencies are installed into a virtual environment
 so they stay isolated from the rest of your system's Python.
 
-**macOS / Linux**
+Everything works the same on macOS, Windows and Linux; only the launcher
+differs.
+
+| | Double-click in Finder / Explorer | From a terminal |
+|---|---|---|
+| **macOS** | `run.command` | `./run.sh` |
+| **Linux** | — | `./run.sh` |
+| **Windows** | `run.bat` | `run.bat` |
 
 ```bash
+# macOS / Linux
 cd duplicate-image-finder
 ./run.sh
 ```
 
-**Windows**
-
 ```bat
+:: Windows
 cd duplicate-image-finder
 run.bat
 ```
 
-Either script creates a `venv/` folder the first time you run it, installs
+On macOS, `run.command` opens a Terminal window running `run.sh`; the app
+stops when you close that window. If macOS says the file can't be opened
+because it's from an unidentified developer (only happens for downloaded
+copies), right-click it → Open once.
+
+Each script creates a `venv/` folder the first time you run it, installs
 the dependencies into it, and starts the app. Later runs reuse the same
 venv (skipping the install step) and just launch the app. If an earlier
 install was interrupted, the script notices the missing packages and
@@ -37,8 +49,17 @@ delete `venv/` so it can build a fresh one for this machine.
 If you'd rather do it by hand:
 
 ```bash
+# macOS / Linux
 python3 -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+source venv/bin/activate
+pip install -r requirements.txt
+python app.py
+```
+
+```bat
+:: Windows
+python -m venv venv
+venv\Scripts\activate
 pip install -r requirements.txt
 python app.py
 ```
@@ -61,11 +82,18 @@ in `requirements.txt` — no extra step needed.
    already added, those are replaced by it automatically (no double-scanning).
 2. **Set options**:
    - *Only scan actual photos* (on by default) — skips app icons, favicons,
-     UI sprites, and cached thumbnails, plus known non-photo folders
-     (`node_modules`, `AppData`, `Program Files`, caches, etc.), so results
-     only show your real pictures. Images under 150px are skipped; a name
+     UI sprites, and cached thumbnails, so results only show your real
+     pictures. Images under 150px are skipped; a name
      like `icon`/`logo`/`avatar` only counts when the image is also under
      1024px, so a real photo called `Silicon Valley.jpg` is still scanned.
+   - Whatever this option is set to, system and app folders are always
+     skipped: `node_modules`, caches and hidden folders everywhere; `AppData`,
+     `Program Files`, `$Recycle.Bin` on Windows; `~/Library`, Time Machine
+     backups, app bundles, and Photos / Lightroom / Aperture libraries on
+     macOS (they contain their own thumbnails and previews, and deleting
+     files inside them would damage the library — add one as a folder
+     explicitly if you really want it scanned). macOS `._name.jpg` metadata
+     files on external drives are ignored too.
    - *Detect visually similar photos* — finds resized, re-compressed, or
      lightly edited copies of the same photo, not just byte-identical files.
      Uses perceptual hashing (pHash); the sensitivity slider controls how
@@ -117,6 +145,16 @@ To treat more folder names as generic (for example a folder named after
 the person whose phone it came from), list them, one per line, in
 `.dif_generic_folders.txt` next to `app.py`. That file is git-ignored.
 
+## External drives that come back somewhere else
+
+External drives don't always mount at the same path: on Windows a drive can
+come back as `E:` instead of `D:`; on macOS it mounts at `/Volumes/<name>`,
+which changes if you rename the drive or plug in two drives with the same
+name (`/Volumes/My Passport 1`). Caches and the move log remember each
+drive's ID (the volume serial number on Windows, the volume UUID on macOS),
+so rescans still reuse their cached hashes and "Revert moved files" still
+finds your files at the drive's new location.
+
 ## Rescans are faster automatically
 
 Every scan writes its own hash cache file under `.dif_cache/`, named after
@@ -144,8 +182,9 @@ folder rebuilds its cache from scratch.
 
 ## Bulk-moving duplicates from the command line
 
-`move_cached_duplicates.py` is a standalone script (Windows batch wrapper:
-`move_cached_duplicates.bat`) that reuses everything already in `.dif_cache/`
+`move_cached_duplicates.py` is a standalone script (double-click launchers:
+`move_cached_duplicates.command` on macOS, `move_cached_duplicates.bat` on
+Windows) that reuses everything already in `.dif_cache/`
 to move exact duplicates straight to a folder of your choice, without
 opening the browser app. Its moves are recorded in the same move log as the
 app's, so "Revert moved files" in the app can undo them (pass `--no-log` to
@@ -155,24 +194,34 @@ scans (e.g. the same photo saved under both a "Pictures" folder and an
 "iPhone backup" folder you scanned separately).
 
 ```bash
-python move_cached_duplicates.py --dest "D:\DuplicatesToReview"      # move all-but-newest copy of each duplicate
-python move_cached_duplicates.py --dest "D:\Dupes" --dry-run          # preview only, moves nothing
-python move_cached_duplicates.py --dest "D:\Dupes" --keep oldest      # keep the oldest copy instead
-python move_cached_duplicates.py --list                              # just list cached scans, no moving
+# macOS / Linux
+python3 move_cached_duplicates.py --dest "/Volumes/Backup/DuplicatesToReview"  # move all-but-newest copy of each duplicate
+python3 move_cached_duplicates.py --dest ~/Dupes --dry-run                      # preview only, moves nothing
+python3 move_cached_duplicates.py --dest ~/Dupes --keep oldest                  # keep the oldest copy instead
+python3 move_cached_duplicates.py --list                                        # just list cached scans, no moving
 ```
 
-Double-clicking `move_cached_duplicates.bat` on Windows runs it interactively
-(it'll prompt for a destination folder) and keeps the window open afterward
-so you can read the summary. It only needs the Python standard library - no
-`pip install` required.
+```bat
+:: Windows
+python move_cached_duplicates.py --dest "D:\DuplicatesToReview"
+python move_cached_duplicates.py --dest "D:\Dupes" --dry-run
+python move_cached_duplicates.py --dest "D:\Dupes" --keep oldest
+python move_cached_duplicates.py --list
+```
+
+Double-clicking `move_cached_duplicates.command` (macOS) or
+`move_cached_duplicates.bat` (Windows) runs it interactively (it'll prompt
+for a destination folder) and keeps the window open afterward so you can
+read the summary. Both launchers also accept the same arguments as the
+`.py` file and use the app's `venv` Python if there is one. It only needs
+the Python standard library - no `pip install` required.
 
 A couple of things worth knowing:
 
-- **Run it on the same machine that built the cache.** Cache files store
-  absolute paths, so a cache built by scanning your Mac's drives won't mean
-  anything on a Windows laptop. To use this on Windows, run `run.bat` there
-  first to scan your Windows folders through the browser app (building
-  Windows-path cache files), then run this script on that same machine.
+- **Run it on the same kind of machine that built the cache.** Cache files
+  store absolute paths, so a cache built on a Mac (`/Volumes/...`) means
+  nothing on Windows (`D:\...`) and vice versa. On each machine, scan your
+  folders through the browser app first, then run this script there.
 - **Coverage caveat:** a file only gets a cached hash if it shared its file
   size with at least one other file during the scan that originally cached
   it (that's the only time the app bothers hashing anything). A file that

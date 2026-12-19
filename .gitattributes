@@ -1,3 +1,5 @@
-# Windows batch files need CRLF line endings to run reliably in cmd.exe.
+# Windows batch files need CRLF line endings to run reliably in cmd.exe;
+# shell scripts and macOS .command launchers need LF.
 *.bat text eol=crlf
 *.sh text eol=lf
+*.command text eol=lf
