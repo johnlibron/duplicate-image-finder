@@ -89,6 +89,19 @@
   .org-folder .name { word-break: break-all; }
   .org-folder .cnt { color: var(--muted); white-space: nowrap; }
   .org-apply-row { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; gap: 12px; }
+  .fix-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    margin: 12px 0 8px; padding: 10px 12px; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; }
+  .fix-toolbar label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .fix-kinds { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .fix-list { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  .fix-list .file-row:first-child { border-top: none; }
+  .fix-issue { font-size: 11.5px; color: var(--muted); margin-top: 3px; word-break: break-word; }
+  .fix-issue b { color: var(--text); font-weight: 600; }
+  .fix-issue .old { text-decoration: line-through; opacity: .8; }
+  .fix-issue .new { color: var(--ok); }
+  .fix-issue .kind { display: inline-block; min-width: 68px; color: var(--warn); font-weight: 600; }
+  .file-row.fixed { opacity: .55; }
+  .tag-status.fixed { color: #04120a; background: var(--ok); }
   .notes-box { margin-top: 14px; border: 1px dashed var(--border); border-radius: 8px; padding: 8px 12px; font-size: 12px; }
   .notes-box summary { cursor: pointer; color: var(--muted); font-weight: 600; }
   .notes-box ul { margin: 8px 0 2px 0; padding-left: 18px; color: var(--muted); }
@@ -226,6 +239,22 @@
     </div>
     <p class="muted" id="organizeMsg" style="min-height:16px; margin-top:8px;"></p>
     <div id="organizePlan"></div>
+  </div>
+
+  <div class="card" id="fixCard">
+    <h2>Fix dates &amp; names <span class="muted" style="font-weight:normal;">(photos &amp; videos)</span></h2>
+    <p class="muted">Finds photos and videos in the folders above whose <b>modified / created date</b> or <b>name</b> doesn't match when they were actually taken &mdash; common after copying to another drive, downloading, or a Google Takeout export. The original date comes from the photo's EXIF, the video's own metadata, a Google Takeout <code>.json</code>, or a date in the name. Only the file's dates and name change; the photo or video itself is never rewritten, and every fix can be undone.</p>
+    <label class="opt"><input type="checkbox" id="fixChkDates" checked> File dates (modified &amp; created) that don't match the original date</label>
+    <label class="opt"><input type="checkbox" id="fixChkNames" checked> Names with a date that doesn't match the original date (e.g. <code>IMG_20200101_101010.jpg</code> taken in 2019)</label>
+    <label class="opt"><input type="checkbox" id="fixChkExt" checked> Extensions that don't match the real file type (e.g. a HEIC or PNG named <code>.jpg</code>)</label>
+    <label class="opt"><input type="checkbox" id="fixChkUndated"> Also give date names to files with no date in their name (e.g. <code>DSC_1234.jpg</code>)</label>
+    <p class="muted" style="margin-left:26px;">New names look like <code>20190512_123456.jpg</code>. Photos and videos from <b>iPhone</b> (including HEIC) and <b>Samsung</b> phones keep the names the phone gave them &mdash; only their dates are fixed.</p>
+    <div class="row" style="margin-top:8px;">
+      <button class="btn btn-sm" id="fixCheckBtn">Check files</button>
+      <button class="btn secondary btn-sm" id="fixUndoBtn" style="display:none;">Undo last fix</button>
+    </div>
+    <p class="muted" id="fixMsg" style="min-height:16px; margin-top:8px;"></p>
+    <div id="fixResults"></div>
   </div>
 
   <div class="card" id="progressSection">
@@ -1763,7 +1792,7 @@ function closeOpModal() {
 function updateOpModal(job) {
   const pct = job.total ? Math.round((job.done / job.total) * 100) : (job.status === 'done' ? 100 : 0);
   document.getElementById('opProgressBar').style.width = pct + '%';
-  const verb = state.opKind === 'delete' ? 'Deleted' : (state.opKind === 'revert' ? 'Restored' : 'Moved');
+  const verb = {delete: 'Deleted', revert: 'Restored', unfix: 'Restored', fix: 'Fixed'}[state.opKind] || 'Moved';
   document.getElementById('opProgressText').textContent =
     `${verb} ${job.ok || 0} / ${job.total || 0}` + ((job.failed || 0) ? `  ·  ${job.failed} failed` : '');
   renderLog('opLog', job.log);
@@ -1962,9 +1991,274 @@ function onOrganizeDone(job) {
   refreshRevertBtn();
 }
 
+// --- Fix dates & names ----------------------------------------------------
+const FIX_PER_PAGE = 100;
+const FIX_SOURCE = {exif: 'photo metadata (EXIF)', video: 'video metadata', takeout: 'Google Takeout .json', name: 'the file name'};
+const FIX_FILTERS = [
+  ['all', 'All'], ['modified', 'Wrong modified date'], ['created', 'Wrong created date'],
+  ['name', 'Wrong date in name'], ['ext', 'Wrong extension'], ['undated', 'No date in name'],
+];
+state.fix = { jobId: null, items: [], filter: 'all', page: 1, selected: new Set(), fixed: new Map(), lastCheck: null };
+
+function fixKinds() {
+  return {
+    dates: document.getElementById('fixDoDates') ? document.getElementById('fixDoDates').checked : true,
+    names: document.getElementById('fixDoNames') ? document.getElementById('fixDoNames').checked : true,
+    ext: document.getElementById('fixDoExt') ? document.getElementById('fixDoExt').checked : true,
+  };
+}
+function fmtWhen(ts, dayOnly) {
+  if (ts == null) return 'unknown';
+  const d = new Date(ts * 1000);
+  const opts = dayOnly ? {year: 'numeric', month: 'short', day: 'numeric'}
+    : {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'};
+  return d.toLocaleString(undefined, opts);
+}
+// Same name the server will use (media_dates.name_for): YYYYMMDD_HHMMSS.
+function fixStem(item) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(item.orig.wall);
+  return m ? `${m[1]}${m[2]}${m[3]}_${m[4]}${m[5]}${m[6]}` : null;
+}
+const PHONE_LABEL = {iphone: 'iPhone', samsung: 'Samsung'};
+function fixNewName(item) {
+  const k = fixKinds();
+  const dot = item.name.lastIndexOf('.');
+  let stem = dot > 0 ? item.name.slice(0, dot) : item.name;
+  let ext = dot > 0 ? item.name.slice(dot) : '';
+  const iss = item.issues;
+  if (k.names && (iss.includes('name') || iss.includes('undated'))) stem = fixStem(item) || stem;
+  if (k.ext && iss.includes('ext') && item.new_ext) ext = item.new_ext;
+  const name = stem + ext;
+  return name === item.name ? null : name;
+}
+function fixDoes(item) {
+  // Does this file have anything the currently ticked fix kinds would change?
+  const k = fixKinds(), iss = item.issues;
+  return (k.dates && (iss.includes('modified') || iss.includes('created'))) ||
+         (k.names && (iss.includes('name') || iss.includes('undated'))) ||
+         (k.ext && iss.includes('ext'));
+}
+function fixView() {
+  const f = state.fix.filter;
+  return f === 'all' ? state.fix.items : state.fix.items.filter(i => i.issues.includes(f));
+}
+function fixRoots() { return organizeRoots(); }
+
+async function refreshFixUndo() {
+  try {
+    const d = await (await fetch('/api/fixinfo/log')).json();
+    const btn = document.getElementById('fixUndoBtn');
+    if (d.batches > 0) {
+      btn.style.display = '';
+      btn.textContent = `Undo last fix (${fmtNum(d.last_count)} file${d.last_count === 1 ? '' : 's'})`;
+      btn.dataset.batches = d.batches;
+    } else {
+      btn.style.display = 'none';
+    }
+  } catch (e) { /* offline */ }
+}
+
+function fixCheckOptions() {
+  return {
+    dates: document.getElementById('fixChkDates').checked,
+    names: document.getElementById('fixChkNames').checked,
+    ext: document.getElementById('fixChkExt').checked,
+    undated: document.getElementById('fixChkUndated').checked,
+  };
+}
+async function startFixCheck() {
+  const msg = document.getElementById('fixMsg');
+  const roots = fixRoots();
+  const check = fixCheckOptions();
+  if (!roots.length) { msg.style.color = 'var(--danger)'; msg.textContent = 'Add folder(s) in step 1 above (or tick a cached scan) first.'; return; }
+  if (!Object.values(check).some(Boolean)) { msg.style.color = 'var(--danger)'; msg.textContent = 'Tick at least one thing to check.'; return; }
+  document.getElementById('fixResults').innerHTML = '';
+  const btn = document.getElementById('fixCheckBtn');
+  btn.disabled = true;
+  msg.style.color = 'var(--muted)'; msg.textContent = 'Checking…';
+  let start;
+  try {
+    start = await (await fetch('/api/fixinfo/check/start', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({roots, check})})).json();
+  } catch (e) { btn.disabled = false; msg.style.color = 'var(--danger)'; msg.textContent = 'Could not reach the app.'; return; }
+  if (start.error) { btn.disabled = false; msg.style.color = 'var(--danger)'; msg.textContent = start.error; return; }
+  const jid = start.job_id;
+  state.fix.jobId = jid;
+  state.fix.lastCheck = {roots, check};
+  const poll = setInterval(async () => {
+    let s;
+    try { s = await (await fetch('/api/fixinfo/check/status/' + jid)).json(); } catch (e) { return; }
+    if (s.status !== 'done') msg.textContent = `Checking… ${fmtNum(s.found || 0)} files read`;
+    if (s.status === 'done' || s.status === 'error' || s.status === 'cancelled') {
+      clearInterval(poll);
+      btn.disabled = false;
+      if (s.status !== 'done') { msg.style.color = 'var(--danger)'; msg.textContent = 'Error: ' + (s.error || s.status); return; }
+      let res;
+      try { res = await (await fetch('/api/fixinfo/check/result/' + jid)).json(); }
+      catch (e) { msg.style.color = 'var(--danger)'; msg.textContent = 'Could not load the results.'; return; }
+      state.fix.items = res.items || [];
+      state.fix.selected = new Set();
+      state.fix.fixed = new Map();
+      state.fix.filter = 'all';
+      state.fix.page = 1;
+      msg.style.color = 'var(--muted)';
+      msg.textContent = `Checked ${fmtNum(res.checked)} photo(s) & video(s): ${fmtNum(state.fix.items.length)} need fixing` +
+        (res.no_date ? ` · ${fmtNum(res.no_date)} have no date information anywhere, so they're left alone` : '') + '.';
+      state.fix.counts = res.counts || {};
+      renderFixResults();
+    }
+  }, 400);
+}
+
+function issueLines(item) {
+  const o = item.orig, out = [];
+  const src = o ? FIX_SOURCE[o.source] || o.source : '';
+  const dayOnly = o && !o.has_time;
+  if (item.issues.includes('modified'))
+    out.push(`<span class="kind">Modified</span> <span class="old">${escapeHtml(fmtWhen(item.mtime))}</span> → <span class="new">${escapeHtml(fmtWhen(o.ts, false))}</span>`);
+  if (item.issues.includes('created'))
+    out.push(`<span class="kind">Created</span> <span class="old">${escapeHtml(fmtWhen(item.birth))}</span> → <span class="new">${escapeHtml(fmtWhen(o.ts, false))}</span>`);
+  if (item.issues.includes('name'))
+    out.push(`<span class="kind">Name</span> says ${escapeHtml(item.name_date)}, but it was taken ${escapeHtml(fmtWhen(o.ts, dayOnly))}`);
+  if (item.issues.includes('undated'))
+    out.push(`<span class="kind">Name</span> has no date`);
+  if (item.issues.includes('ext'))
+    out.push(`<span class="kind">Type</span> it's really a ${escapeHtml(item.format)} file, not ${escapeHtml(item.name.slice(item.name.lastIndexOf('.')))}`);
+  if (item.phone) out.push(`<span class="kind">Name</span> kept as is (${PHONE_LABEL[item.phone] || item.phone} ${item.is_img ? 'photo' : 'video'})`);
+  const nn = fixNewName(item);
+  if (nn) out.push(`<span class="kind">New name</span> <b>${escapeHtml(nn)}</b>`);
+  if (o) out.push(`<span class="kind">Source</span> original date from ${escapeHtml(src)}` +
+    (dayOnly ? ' (day only, so the time is set to 12:00)' : '') +
+    (o.source === 'exif' && !o.tz_known ? ' · no time zone recorded, so this computer\'s zone is used' : ''));
+  return out.map(l => `<div class="fix-issue">${l}</div>`).join('');
+}
+
+function renderFixResults() {
+  const wrap = document.getElementById('fixResults');
+  const items = state.fix.items;
+  if (!items.length) { wrap.innerHTML = '<p class="muted">Everything matches — nothing to fix. 🎉</p>'; return; }
+  const counts = {all: items.length};
+  items.forEach(i => i.issues.forEach(k => { counts[k] = (counts[k] || 0) + 1; }));
+  const view = fixView();
+  const pages = Math.max(1, Math.ceil(view.length / FIX_PER_PAGE));
+  state.fix.page = Math.min(state.fix.page, pages);
+  const pageItems = view.slice((state.fix.page - 1) * FIX_PER_PAGE, state.fix.page * FIX_PER_PAGE);
+  const selectable = view.filter(i => !state.fix.fixed.has(i.path) && fixDoes(i));
+  const k = fixKinds();
+  let html = '<div class="filterbar" style="margin-top:4px; border-top:none; padding-top:0;">' +
+    FIX_FILTERS.filter(([key]) => key === 'all' || counts[key]).map(([key, label]) =>
+      `<button class="filter-btn${state.fix.filter === key ? ' active' : ''}" data-fixfilter="${key}">${label}<span class="cnt">${fmtNum(counts[key] || 0)}</span></button>`).join('') +
+    '</div>';
+  html += `<div class="fix-toolbar">
+      <label><input type="checkbox" id="fixSelAll"${selectable.length ? '' : ' disabled'}> Select all ${fmtNum(selectable.length)} in this view</label>
+      <div class="fix-kinds">
+        <span class="muted">Fix:</span>
+        <label><input type="checkbox" id="fixDoDates"${k.dates ? ' checked' : ''}> dates</label>
+        <label><input type="checkbox" id="fixDoNames"${k.names ? ' checked' : ''}> names</label>
+        <label><input type="checkbox" id="fixDoExt"${k.ext ? ' checked' : ''}> extensions</label>
+        <button class="btn btn-sm" id="fixApplyBtn">Fix selected (0)</button>
+      </div>
+    </div>
+    <div class="fix-list">`;
+  pageItems.forEach(item => {
+    const fixedTo = state.fix.fixed.get(item.path);
+    const can = !fixedTo && fixDoes(item);
+    const enc = encodeURIComponent(fixedTo || item.path);
+    const thumb = item.is_img
+      ? `<img class="thumb" loading="lazy" src="/api/thumbnail?path=${enc}" data-large="/api/preview?path=${enc}&max=1600" alt="">`
+      : `<div class="vid-icon" data-video="/api/file?path=${enc}">🎬</div>`;
+    const sep = Math.max(item.path.lastIndexOf('/'), item.path.lastIndexOf('\\'));
+    html += `<div class="file-row${fixedTo ? ' fixed' : ''}">
+        <input type="checkbox" data-fixpath="${escapeHtml(item.path)}"${state.fix.selected.has(item.path) ? ' checked' : ''}${can ? '' : ' disabled'}>
+        ${thumb}
+        <div class="file-info">
+          <div class="path">${escapeHtml(item.name)}${fixedTo ? '<span class="tag-status fixed">Fixed</span>' : ''}</div>
+          <div class="meta">${escapeHtml(item.path.slice(0, sep + 1))}${fixedTo && fixedTo !== item.path ? ' · now <b>' + escapeHtml(fixedTo.slice(sep + 1)) + '</b>' : ''}</div>
+          ${fixedTo ? '' : issueLines(item)}
+        </div>
+      </div>`;
+  });
+  html += '</div>';
+  if (pages > 1) html += `<div class="pager">
+      <button class="btn secondary btn-sm" id="fixPrev"${state.fix.page <= 1 ? ' disabled' : ''}>‹ Prev</button>
+      <span class="muted">Page ${state.fix.page} of ${pages}</span>
+      <button class="btn secondary btn-sm" id="fixNext"${state.fix.page >= pages ? ' disabled' : ''}>Next ›</button></div>`;
+  wrap.innerHTML = html;
+
+  wrap.querySelectorAll('[data-fixfilter]').forEach(b => b.onclick = () => {
+    state.fix.filter = b.dataset.fixfilter; state.fix.page = 1; renderFixResults();
+  });
+  // Ticking boxes only updates the counts - redrawing would reload every thumbnail.
+  wrap.querySelectorAll('input[data-fixpath]').forEach(cb => cb.onchange = () => {
+    if (cb.checked) state.fix.selected.add(cb.dataset.fixpath); else state.fix.selected.delete(cb.dataset.fixpath);
+    updateFixToolbar(selectable);
+  });
+  document.getElementById('fixSelAll').onchange = (e) => {
+    selectable.forEach(i => { if (e.target.checked) state.fix.selected.add(i.path); else state.fix.selected.delete(i.path); });
+    wrap.querySelectorAll('input[data-fixpath]:not(:disabled)').forEach(cb => { cb.checked = e.target.checked; });
+    updateFixToolbar(selectable);
+  };
+  ['fixDoDates', 'fixDoNames', 'fixDoExt'].forEach(id => { document.getElementById(id).onchange = () => {
+    // Drop selections that the new fix kinds would no longer change.
+    state.fix.items.forEach(i => { if (!fixDoes(i)) state.fix.selected.delete(i.path); });
+    renderFixResults();
+  }; });
+  wrap.querySelectorAll('img[data-large]').forEach(img => img.onclick = () => openLightbox(img.dataset.large));
+  wrap.querySelectorAll('[data-video]').forEach(v => v.onclick = () => window.open(v.dataset.video, '_blank'));
+  if (document.getElementById('fixPrev')) {
+    document.getElementById('fixPrev').onclick = () => { state.fix.page--; renderFixResults(); document.getElementById('fixCard').scrollIntoView(); };
+    document.getElementById('fixNext').onclick = () => { state.fix.page++; renderFixResults(); document.getElementById('fixCard').scrollIntoView(); };
+  }
+  document.getElementById('fixApplyBtn').onclick = applyFixes;
+  updateFixToolbar(selectable);
+}
+function updateFixToolbar(selectable) {
+  const selCount = state.fix.items.filter(i => state.fix.selected.has(i.path) && !state.fix.fixed.has(i.path) && fixDoes(i)).length;
+  const apply = document.getElementById('fixApplyBtn');
+  apply.textContent = `Fix selected (${fmtNum(selCount)})`;
+  apply.disabled = selCount === 0 || !Object.values(fixKinds()).some(Boolean);
+  const all = document.getElementById('fixSelAll');
+  all.checked = selectable.length > 0 && selectable.every(i => state.fix.selected.has(i.path));
+}
+
+function applyFixes() {
+  const k = fixKinds();
+  const items = state.fix.items.filter(i => state.fix.selected.has(i.path) && !state.fix.fixed.has(i.path) && fixDoes(i));
+  if (!items.length) return;
+  const what = [k.dates && 'file dates', k.names && 'names', k.ext && 'extensions'].filter(Boolean).join(', ');
+  if (!confirm(`Update ${what} for ${items.length} file(s)?\n\nOnly dates and names change, not the photos or videos themselves. You can undo it with "Undo last fix".`)) return;
+  const check = state.fix.lastCheck ? state.fix.lastCheck.check : fixCheckOptions();
+  runOp('fix', 'Fixing dates & names…', '/api/fixinfo/apply/start', {
+    paths: items.map(i => i.path), fix: k, undated: !!check.undated,
+  }, onFixDone);
+}
+function onFixDone(job) {
+  (job.fixed || []).forEach(f => { state.fix.fixed.set(f.path, f.new_path); state.fix.selected.delete(f.path); });
+  const msg = document.getElementById('fixMsg');
+  msg.style.color = (job.failed || 0) ? 'var(--warn)' : 'var(--ok)';
+  msg.textContent = `Fixed ${fmtNum(job.ok || 0)} file(s).` + ((job.failed || 0) ? ` ${fmtNum(job.failed)} could not be fixed (see the log).` : '');
+  renderFixResults();
+  refreshFixUndo();
+}
+function onUnfixDone(job) {
+  const msg = document.getElementById('fixMsg');
+  msg.style.color = (job.failed || 0) ? 'var(--warn)' : 'var(--ok)';
+  msg.textContent = `Restored ${fmtNum(job.ok || 0)} file(s) to their previous dates and names.` +
+    ((job.failed || 0) ? ` ${fmtNum(job.failed)} could not be restored (see the log).` : '');
+  refreshFixUndo();
+  // The list on screen is out of date now - check again so it's accurate.
+  if (state.fix.lastCheck) { document.getElementById('fixResults').innerHTML = ''; setTimeout(startFixCheck, 300); }
+}
+document.getElementById('fixCheckBtn').addEventListener('click', startFixCheck);
+document.getElementById('fixUndoBtn').addEventListener('click', () => {
+  if (!confirm('Put back the previous dates and names for the files changed by the last fix?')) return;
+  runOp('unfix', 'Undoing last fix…', '/api/fixinfo/undo/start', {}, onUnfixDone);
+});
+
 renderChips();
 refreshCacheList();
 refreshRevertBtn();
+refreshFixUndo();
 </script>
 </body>
 </html>

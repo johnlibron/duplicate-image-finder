@@ -19,3 +19,5 @@ unreverted_files.txt
 
 # Claude Code local settings
 .claude/settings.local.json
+.dif_fix_log.json
+.dif_fix_log.json.tmp

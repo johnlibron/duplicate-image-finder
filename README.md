@@ -145,6 +145,52 @@ To treat more folder names as generic (for example a folder named after
 the person whose phone it came from), list them, one per line, in
 `.dif_generic_folders.txt` next to `app.py`. That file is git-ignored.
 
+## Fix dates & names
+
+Copying photos to another drive, downloading them, or exporting from
+Google Takeout often leaves files with the wrong dates: the copy or download
+date instead of when the photo was taken, so they sort in the wrong place in
+Finder, Explorer and photo apps. The "Fix dates & names" card checks the
+folders from step 1 and lists every photo and video whose:
+
+- **modified or created date** doesn't match when it was taken,
+- **name contains a different date** (e.g. `IMG_20200101_101010.jpg` taken
+  in 2019),
+- **extension doesn't match what the file really is** (a HEIC or PNG named
+  `.jpg`), or
+- optionally, **name has no date at all** (`DSC_1234.jpg`).
+
+The original date comes from, in order: the photo's EXIF capture date (with
+its time zone when the camera recorded one), the video's own metadata (the
+iPhone creation date, or the MP4/MOV header), a Google Takeout `.json`
+sidecar, or a date in the file name (`IMG_20190512_123456`,
+`WhatsApp Image 2019-05-12 at 12.34.56`, `IMG-20190512-WA0001`). Files with
+no date anywhere are left alone.
+
+Tick files one by one or "Select all", choose what to fix (dates, names,
+extensions), then "Fix selected". Renamed files are named after when they
+were taken: `20190512_123456.jpg` (`YYYYMMDD_HHMMSS`).
+
+Photos and videos from **iPhone** and **Samsung** phones keep the names the
+phone gave them (`IMG_1234.HEIC`, `20190512_123456.mp4`); only their dates
+are fixed. They're recognised by the camera maker recorded in the photo or
+video (and every HEIC photo counts as iPhone). A Live Photo's other half
+keeps its name too, so the pair stays together.
+
+- Only the file's dates and name change; the photo or video itself is never
+  rewritten.
+- A renamed photo takes its same-name partner files (a `.MOV`, an `.AAE`
+  edit file or an `.XMP` sidecar) along to the new name.
+- A name already in use gets ` (1)` added; nothing is overwritten.
+- A date that differs by a whole time-zone step from a photo without a
+  recorded time zone isn't reported: it's usually right, just taken in
+  another zone.
+- "Undo last fix" puts back the previous names and dates (the log is
+  `.dif_fix_log.json`, git-ignored). A file edited after the fix is left
+  alone.
+- Created dates are set on macOS and Windows. Linux has no settable created
+  date, so only the modified date changes there.
+
 ## External drives that come back somewhere else
 
 External drives don't always mount at the same path: on Windows a drive can
@@ -274,7 +320,7 @@ A couple of things worth knowing:
   or `zenity`/`kdialog` (Linux). If none of those are available on your
   system, use the path input field instead.
 - The scan reads files to hash them but never modifies anything except
-  files you explicitly select for deletion or move.
+  files you explicitly select for deletion, moving, or fixing dates & names.
 - The app only listens on `127.0.0.1:5050` and rejects requests from other
   websites open in your browser (checked via the `Host` and `Origin`
   headers), so a web page can't use it to read or delete your files.

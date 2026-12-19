@@ -29,6 +29,8 @@ from pathlib import Path
 
 from flask import Flask, request, jsonify, send_file, render_template
 
+import media_dates as md
+
 try:
     from PIL import Image, ImageOps
     # These are the user's own local photos, not untrusted uploads, so the
@@ -985,6 +987,427 @@ def carry_hashes_to_organized(target_root, moved):
     save_cache_index(index)
 
 
+# --- Fix dates & names ------------------------------------------------------
+# Finds photos/videos whose file dates (modified / created) or names don't
+# match when they were actually taken, or whose extension doesn't match what
+# the file really is, and puts them right. Only file-system details change -
+# the photo or video itself is never rewritten. Every fix is logged so it can
+# be undone.
+FIX_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".dif_fix_log.json")
+FIX_LOG_LOCK = threading.RLock()
+FILEINFO_CACHE_KEY = "fi2"  # [format, original date, phone maker]
+# Files renamed together with a photo so pairs stay pairs: the video half of
+# an iPhone Live Photo (IMG_0001.HEIC + IMG_0001.MOV), Apple edit files
+# (.AAE) and XMP sidecars from Lightroom and others.
+COMPANION_EXTS = IMAGE_EXTS | VIDEO_EXTS | {".aae", ".xmp"}
+FIX_KINDS = ("dates", "names", "ext")
+
+
+def fix_options(raw, keys):
+    raw = raw if isinstance(raw, dict) else {}
+    return {k: raw.get(k) is True for k in keys}
+
+
+def original_info(path, st, is_img, cache_data=None, dir_names=None):
+    """(real image format, OriginalDate or None, phone maker) for a file,
+    cached by path+size+mtime alongside the scan hashes."""
+    if cache_data is not None:
+        hit = get_cached_hash(cache_data, path, st.st_size, st.st_mtime, FILEINFO_CACHE_KEY)
+        if isinstance(hit, list) and len(hit) == 3:
+            return hit[0], (md.OriginalDate.from_list(hit[1]) if hit[1] else None), hit[2] or ""
+    if is_img:
+        fmt, orig, maker = md.read_image_info(path)
+    else:
+        fmt, (orig, maker) = None, md.read_video_info(path)
+    if orig is None:
+        orig = md.read_takeout_date(path, dir_names)
+    if orig is None:
+        orig = md.original_from_name(os.path.basename(path))
+    if cache_data is not None:
+        set_cached_hash(cache_data, path, st.st_size, st.st_mtime,
+                        **{FILEINFO_CACHE_KEY: [fmt, orig.to_list() if orig else None, maker]})
+    return fmt, orig, maker
+
+
+def phone_of(path, fmt, maker):
+    """'iphone' / 'samsung' when the file came from one of those phones (its
+    name is then kept as the phone made it), else ''. HEIC photos count as
+    iPhone even without a camera make: that's where they almost always come
+    from (Samsung HEICs say 'samsung' in their make)."""
+    if maker:
+        return maker
+    if fmt == "HEIF" or os.path.splitext(path)[1].lower() in md.HEIF_EXTS:
+        return "iphone"
+    return ""
+
+
+def phone_partner(path, dir_names=None):
+    """The phone maker of a same-name partner file (e.g. the .HEIC of a Live
+    Photo whose .MOV this is), so a pair is never half-renamed."""
+    for c in companions_of(path, dir_names):
+        ext = os.path.splitext(c)[1].lower()
+        if ext in IMAGE_EXTS:
+            fmt, _, maker = md.read_image_info(c)
+        elif ext in VIDEO_EXTS:
+            fmt, (_, maker) = None, md.read_video_info(c)
+        else:
+            continue
+        found = phone_of(c, fmt, maker)
+        if found:
+            return found
+    return ""
+
+
+def inspect_media(path, st, check, cache_data=None, dir_names=None):
+    """Everything wrong with one file's dates/name, as a dict for the UI.
+    check: {"dates", "names", "ext", "undated"} booleans."""
+    fn = os.path.basename(path)
+    ext = os.path.splitext(fn)[1]
+    is_img = ext.lower() in IMAGE_EXTS
+    fmt, orig, maker = original_info(path, st, is_img, cache_data, dir_names)
+    phone = phone_of(path, fmt, maker)
+    birth = md.birth_time(st)
+    issues, name_date, new_ext = [], None, None
+    if orig is not None and check.get("dates"):
+        if not md.time_matches(st.st_mtime, orig):
+            issues.append("modified")
+        # Created later than taken (a copy), or a placeholder like 1980.
+        if birth is not None and not md.time_matches(birth, orig) and \
+                (birth > orig.epoch or birth < 946684800):
+            issues.append("created")
+    # iPhone and Samsung files keep the phone's own names - only their dates
+    # (and a wrong extension) are fixed.
+    if orig is not None and orig.source != "name" and orig.has_time and not phone and \
+            (check.get("names") or check.get("undated")):
+        nd = md.parse_name_date(fn)
+        name_issue = None
+        if nd is not None:
+            name_date = nd.wall.isoformat(sep=" ") if nd.has_time else nd.wall.date().isoformat()
+            if check.get("names") and not md.name_date_matches(nd, orig):
+                name_issue = "name"
+        elif check.get("undated"):
+            name_issue = "undated"
+        if name_issue:
+            phone = phone_partner(path, dir_names)
+            if not phone:
+                issues.append(name_issue)
+    if is_img and check.get("ext"):
+        new_ext = md.correct_extension(fmt, ext)
+        if new_ext:
+            issues.append("ext")
+    return {
+        "path": path, "name": fn, "is_img": is_img, "size": st.st_size,
+        "mtime": st.st_mtime, "birth": birth, "issues": issues,
+        "orig": None if orig is None else {
+            "ts": orig.epoch, "wall": orig.wall.isoformat(), "source": orig.source,
+            "tz_known": orig.tz_known, "has_time": orig.has_time},
+        "name_date": name_date, "format": fmt, "new_ext": new_ext, "phone": phone,
+        "_orig": orig,
+    }
+
+
+def run_fix_check(job_id, roots, check):
+    job = JOBS[job_id]
+    job["status"] = "scanning"
+    cache_id = cache_id_for_roots(roots)
+    cache_data = load_cache_file(cache_id)
+    if not isinstance(cache_data, dict):
+        cache_data = {}
+    items, seen = [], set()
+    counts = {"modified": 0, "created": 0, "name": 0, "undated": 0, "ext": 0}
+    sources = {k: 0 for k in md.SOURCE_LABELS}
+    no_date = 0
+    try:
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".") and not is_junk_dir(d, dirpath)]
+                for fn in filenames:
+                    if is_junk_file(fn):
+                        continue
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext not in IMAGE_EXTS and ext not in VIDEO_EXTS:
+                        continue
+                    full = os.path.join(dirpath, fn)
+                    norm = os.path.normcase(os.path.abspath(full))
+                    if norm in seen:
+                        continue
+                    seen.add(norm)
+                    job["found"] = len(seen)
+                    job["current"] = full
+                    try:
+                        st = os.stat(full)
+                    except OSError:
+                        continue
+                    if st.st_size == 0:
+                        continue
+                    info = inspect_media(full, st, check, cache_data, filenames)
+                    orig = info.pop("_orig")
+                    if orig is None:
+                        no_date += 1
+                    else:
+                        sources[orig.source] += 1
+                    for i in info["issues"]:
+                        counts[i] += 1
+                    if info["issues"]:
+                        items.append(info)
+                    if job.get("cancel"):
+                        raise Cancelled()
+        items.sort(key=lambda x: x["path"].lower())
+        job["result"] = {"items": items, "checked": len(seen), "no_date": no_date,
+                         "counts": counts, "sources": sources}
+        job["status"] = "done"
+    except Cancelled:
+        job["status"] = "cancelled"
+    except Exception as e:  # noqa: BLE001
+        job["status"] = "error"
+        job["error"] = str(e)
+    finally:
+        save_cache_file(cache_id, cache_data)  # keep what was read, even after Cancel
+
+
+def read_fix_log():
+    try:
+        with open(FIX_LOG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def write_fix_log(batches):
+    with FIX_LOG_LOCK:
+        try:
+            tmp = FIX_LOG_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(batches, f, indent=2)
+            os.replace(tmp, FIX_LOG_PATH)
+        except OSError:
+            pass
+
+
+def append_fix_batch(items):
+    if not items:
+        return
+    paths = [i["from"] for i in items] + [i["to"] for i in items]
+    batch = {"id": str(uuid.uuid4()), "time": time.time(), "items": items,
+             "volumes": volumes_for_paths(paths)}
+    with FIX_LOG_LOCK:
+        batches = read_fix_log()
+        batches.append(batch)
+        write_fix_log(batches)
+
+
+def retarget_cache_entries(changes):
+    """After a rename or date change, move each file's cached hashes to its
+    new path and modified time, so the next scan doesn't re-hash files whose
+    contents never changed."""
+    if not changes:
+        return
+    for cid in list(load_cache_index()):
+        data = load_cache_file(cid)
+        if not isinstance(data, dict):
+            continue
+        hit = False
+        for c in changes:
+            e = data.get(c["from"])
+            if isinstance(e, dict) and e.get("size") == c["size"] and \
+                    abs(e.get("mtime", 0) - c["old_mtime"]) <= 1e-6:
+                del data[c["from"]]
+                e["mtime"] = c["new_mtime"]
+                data[c["to"]] = e
+                hit = True
+        if hit:
+            save_cache_file(cid, data)
+
+
+def rename_in_place(path, new_name):
+    """Renames within the same folder without overwriting anything; returns
+    the new path. A case-only change (a.JPG -> a.jpg) is allowed."""
+    folder = os.path.dirname(path)
+    target = os.path.join(folder, new_name)
+    if os.path.lexists(target) and not same_path(target, path):
+        target = unique_target(folder, new_name)
+    os.rename(path, target)
+    return target
+
+
+def companions_of(path, dir_names=None):
+    """Other files in the same folder with the same name but a different
+    extension that belong with this one (Live Photo video, .AAE, .XMP)."""
+    folder, fn = os.path.split(path)
+    stem = os.path.splitext(fn)[0].lower()
+    out = []
+    names = dir_names
+    if names is None:
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return out
+    for n in names:
+        s, e = os.path.splitext(n)
+        if n != fn and s.lower() == stem and e.lower() in COMPANION_EXTS and not n.startswith("._"):
+            out.append(os.path.join(folder, n))
+    return out
+
+
+def _undo_record(old_path, new_path, st_before):
+    st_after = os.stat(new_path)
+    return {"from": old_path, "to": new_path,
+            "atime_ns": st_before.st_atime_ns, "mtime_ns": st_before.st_mtime_ns,
+            "birth": md.birth_time(st_before), "new_mtime_ns": st_after.st_mtime_ns,
+            "size": st_before.st_size, "new_mtime": st_after.st_mtime, "old_mtime": st_before.st_mtime}
+
+
+def run_fix_apply(job_id, paths, fix, undated):
+    job = JOBS[job_id]
+    job["status"] = "running"
+    job["total"] = len(paths)
+    check = {"dates": fix["dates"], "names": fix["names"], "ext": fix["ext"],
+             "undated": undated and fix["names"]}
+    records, failed, fixed = [], [], []
+    moved_to = {}  # normcase(original path) -> where a companion rename put it
+    try:
+        for p in paths:
+            if job.get("cancel"):
+                break
+            cur = moved_to.get(os.path.normcase(p), p)
+            already_renamed = cur != p
+            job["current"] = cur
+            try:
+                st = os.stat(cur)
+                if not os.path.isfile(cur):
+                    raise FileNotFoundError(cur)
+            except OSError:
+                failed.append({"path": p, "error": "file no longer exists"})
+                job["failed"] += 1
+                job["done"] += 1
+                job_log(job, f"MISSING: {p}")
+                continue
+            # Re-read the file now rather than trusting what the page shows:
+            # it may have changed since it was checked.
+            info = inspect_media(cur, st, check)
+            orig, issues = info["_orig"], set(info["issues"])
+            want_dates = fix["dates"] and bool(issues & {"modified", "created"})
+            want_stem = fix["names"] and bool(issues & {"name", "undated"}) and not already_renamed
+            want_ext = info["new_ext"] if fix["ext"] and "ext" in issues else None
+            new_path, err = cur, None
+            try:
+                if want_dates:
+                    md.set_file_dates(cur, orig.epoch)
+                if want_stem or want_ext:
+                    stem, ext = os.path.splitext(os.path.basename(cur))
+                    if want_stem:
+                        stem = md.name_for(orig.wall)
+                    new_name = stem + (want_ext or ext)
+                    if new_name != os.path.basename(cur):
+                        partners = companions_of(cur) if want_stem else []
+                        new_path = rename_in_place(cur, new_name)
+                        new_stem = os.path.splitext(os.path.basename(new_path))[0]
+                        for c in partners:
+                            cst = os.stat(c)
+                            c_new = rename_in_place(c, new_stem + os.path.splitext(c)[1])
+                            records.append(_undo_record(c, c_new, cst))
+                            moved_to[os.path.normcase(c)] = c_new
+                            job_log(job, f"renamed with it: {os.path.basename(c)} -> {os.path.basename(c_new)}")
+            except OSError as e:
+                err = e
+                failed.append({"path": p, "error": str(e)})
+                job["failed"] += 1
+                job_log(job, f"FAILED: {cur} ({e})")
+            finally:
+                # Log whatever did change (even if a later step failed) so
+                # it can be undone.
+                if (want_dates or new_path != cur) and os.path.exists(new_path):
+                    records.append(_undo_record(cur, new_path, st))
+            if not want_dates and not want_stem and not want_ext:
+                job_log(job, f"already right: {cur}")
+            elif err is None:
+                fixed.append({"path": p, "new_path": new_path})
+                job["ok"] += 1
+                what = []
+                if want_dates:
+                    what.append("dates")
+                if new_path != cur:
+                    what.append(f"name -> {os.path.basename(new_path)}")
+                job_log(job, f"fixed {', '.join(what) or 'nothing'}: {cur}")
+            job["done"] += 1
+    finally:
+        append_fix_batch(records)
+        job["failed_list"] = failed
+        job["fixed"] = fixed
+        try:
+            retarget_cache_entries(records)
+        except Exception:
+            pass  # cache upkeep is an optimization only
+    job["status"] = "done"
+
+
+def run_fix_undo(job_id, undo_all):
+    """Undoes the most recent fix batch (or all of them, newest first):
+    original names back, original modified/created dates back."""
+    job = JOBS[job_id]
+    batches = read_fix_log()
+    if not batches:
+        job["status"] = "error"
+        job["error"] = "Nothing to undo."
+        return
+    chosen = list(reversed(batches)) if undo_all else [batches[-1]]
+    targets = [(b, it) for b in chosen for it in reversed(b.get("items", []))]
+    serials = mounted_volumes() if any(b.get("volumes") for b in chosen) else None
+    job["status"] = "running"
+    job["total"] = len(targets)
+    done_keys, failed, restored, changes = set(), [], [], []
+    try:
+        for b, it in targets:
+            if job.get("cancel"):
+                break
+            vols = b.get("volumes") or {}
+            src = remap_path(it.get("to", ""), vols, serials)
+            dst = remap_path(it.get("from", ""), vols, serials)
+            job["current"] = dst
+            try:
+                if not os.path.isfile(src):
+                    raise RuntimeError(f"file is no longer at {src}")
+                st = os.stat(src)
+                if abs(st.st_mtime_ns - int(it.get("new_mtime_ns", 0))) > 2_000_000_000:
+                    raise RuntimeError("file was changed after the fix, so it was left alone")
+                if src != dst:
+                    if os.path.lexists(dst) and not same_path(dst, src):
+                        raise RuntimeError("another file now has the original name")
+                    os.rename(src, dst)
+                os.utime(dst, ns=(int(it["atime_ns"]), int(it["mtime_ns"])))
+                if it.get("birth") is not None:
+                    md.set_birth_time(dst, float(it["birth"]))
+                done_keys.add((b.get("id"), it.get("from"), it.get("to")))
+                restored.append({"path": it.get("to"), "new_path": dst})
+                changes.append({"from": src, "to": dst, "size": st.st_size,
+                                "old_mtime": st.st_mtime, "new_mtime": os.stat(dst).st_mtime})
+                job["ok"] += 1
+                job_log(job, f"restored: {dst}")
+            except (OSError, RuntimeError, KeyError, ValueError) as e:
+                failed.append({"path": it.get("from"), "error": str(e)})
+                job["failed"] += 1
+                job_log(job, f"FAILED: {dst} ({e})")
+            job["done"] += 1
+    finally:
+        with FIX_LOG_LOCK:
+            kept = []
+            for b in read_fix_log():
+                rem = [it for it in b.get("items", [])
+                       if (b.get("id"), it.get("from"), it.get("to")) not in done_keys]
+                if rem:
+                    b["items"] = rem
+                    kept.append(b)
+            write_fix_log(kept)
+        job["failed_list"] = failed
+        job["restored"] = restored
+        try:
+            retarget_cache_entries(changes)
+        except Exception:
+            pass
+    job["status"] = "done"
+
+
 def get_cached_hash(cache_data, path, size, mtime, kind):
     """kind is 'sha256' or 'phash'. Returns the cached value, or None if
     there's no entry yet, or the file's size/mtime no longer match what was
@@ -1853,6 +2276,71 @@ def api_export_csv(job_id):
     # utf-8-sig: the BOM makes Excel read non-ASCII paths correctly.
     mem = io.BytesIO(output.getvalue().encode("utf-8-sig"))
     return send_file(mem, mimetype="text/csv", as_attachment=True, download_name="duplicate_report.csv")
+
+
+@app.route("/api/fixinfo/check/start", methods=["POST"])
+def api_fixinfo_check_start():
+    data = json_body()
+    roots = list(dict.fromkeys(r for r in str_list(data.get("roots")) if os.path.isdir(r)))
+    if not roots:
+        return jsonify({"error": "No valid folders to check."}), 400
+    check = fix_options(data.get("check"), ("dates", "names", "ext", "undated"))
+    if not any(check.values()):
+        return jsonify({"error": "Pick at least one thing to check."}), 400
+    job_id = str(uuid.uuid4())
+    with JOBS_LOCK:
+        JOBS[job_id] = {"status": "starting", "cancel": False, "found": 0, "current": ""}
+    threading.Thread(target=run_fix_check, args=(job_id, roots, check), daemon=True).start()
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/api/fixinfo/check/status/<job_id>")
+def api_fixinfo_check_status(job_id):
+    job = JOBS.get(job_id)
+    if not job:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({k: v for k, v in job.items() if k not in ("result", "cancel")})
+
+
+@app.route("/api/fixinfo/check/result/<job_id>")
+def api_fixinfo_check_result(job_id):
+    job = JOBS.get(job_id)
+    if not job or "result" not in job:
+        return jsonify({"error": "not ready"}), 404
+    return jsonify(job["result"])
+
+
+@app.route("/api/fixinfo/apply/start", methods=["POST"])
+def api_fixinfo_apply_start():
+    data = json_body()
+    paths = list(dict.fromkeys(str_list(data.get("paths"))))
+    if not paths:
+        return jsonify({"error": "No files selected"}), 400
+    fix = fix_options(data.get("fix"), FIX_KINDS)
+    if not any(fix.values()):
+        return jsonify({"error": "Pick at least one kind of fix."}), 400
+    undated = data.get("undated") is True
+    return jsonify({"job_id": start_op_job("fix", run_fix_apply, paths, fix, undated)})
+
+
+@app.route("/api/fixinfo/log")
+def api_fixinfo_log():
+    batches = read_fix_log()
+    last = batches[-1] if batches else None
+    return jsonify({
+        "batches": len(batches),
+        "total_files": sum(len(b.get("items", [])) for b in batches),
+        "last_count": len(last.get("items", [])) if last else 0,
+        "last_time": last.get("time") if last else None,
+    })
+
+
+@app.route("/api/fixinfo/undo/start", methods=["POST"])
+def api_fixinfo_undo_start():
+    if not read_fix_log():
+        return jsonify({"error": "Nothing to undo."}), 400
+    data = json_body()
+    return jsonify({"job_id": start_op_job("unfix", run_fix_undo, data.get("all") is True)})
 
 
 @app.route("/api/capabilities")
