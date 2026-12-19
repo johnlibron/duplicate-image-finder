@@ -32,6 +32,10 @@ live file (still exists, same size, and - unless --trust-cache is used -
 a freshly computed hash) before anything is moved, since the cache can go
 stale if a file was edited or replaced since it was last scanned.
 
+Every real (non --dry-run) move is recorded in the app's move log
+(.dif_move_log.json next to this script), so the browser app's "Revert
+moved files" button can put the files back.
+
 Usage examples:
     python move_cached_duplicates.py --dest "D:\\DuplicatesToReview"
     python move_cached_duplicates.py --dest "D:\\Dupes" --dry-run
@@ -43,12 +47,19 @@ No external dependencies - just the Python standard library - so this
 runs with a plain `python` install; no venv or `pip install` needed.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
 import shutil
+import string
 import sys
 import time
+import uuid
+
+# Same file the browser app uses, so its "Revert moved files" button can
+# undo moves made by this script too.
+MOVE_LOG_NAME = ".dif_move_log.json"
 
 
 def load_all_caches(cache_dir):
@@ -59,7 +70,7 @@ def load_all_caches(cache_dir):
     merged = {}
     if not os.path.isdir(cache_dir):
         return merged
-    for name in os.listdir(cache_dir):
+    for name in sorted(os.listdir(cache_dir)):
         if not name.endswith(".json") or name == "index.json":
             continue
         full = os.path.join(cache_dir, name)
@@ -69,8 +80,18 @@ def load_all_caches(cache_dir):
         except Exception as e:  # noqa: BLE001
             print(f"  (skipping unreadable cache file {name}: {e})")
             continue
+        if not isinstance(data, dict):
+            print(f"  (skipping cache file {name}: unexpected format)")
+            continue
         for path, entry in data.items():
-            if "sha256" in entry:
+            if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):
+                continue
+            if not entry.get("size"):
+                continue  # empty files all "match" each other - not real duplicates
+            # The same path can appear in several caches (overlapping scans).
+            # Keep the most recently hashed version of it.
+            prev = merged.get(path)
+            if prev is None or (entry.get("mtime") or 0) > (prev.get("mtime") or 0):
                 merged[path] = entry
     return merged
 
@@ -116,15 +137,84 @@ def unique_dest_path(dest_dir, filename):
     """Picks a filename in dest_dir that won't overwrite anything already
     there, appending " (1)", " (2)", etc. if needed."""
     target = os.path.join(dest_dir, filename)
-    if not os.path.exists(target):
+    if not os.path.lexists(target):
         return target
     stem, ext = os.path.splitext(filename)
     i = 1
     while True:
         candidate = os.path.join(dest_dir, f"{stem} ({i}){ext}")
-        if not os.path.exists(candidate):
+        if not os.path.lexists(candidate):
             return candidate
         i += 1
+
+
+def is_under(path, folder):
+    """True if path lives anywhere inside `folder` (any spelling of it)."""
+    if not os.path.isdir(folder):
+        return False
+    cur = os.path.dirname(os.path.abspath(path))
+    while True:
+        try:
+            if os.path.samefile(cur, folder):
+                return True
+        except OSError:
+            pass
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+# --- Move log shared with the browser app -----------------------------------
+def _volume_serial(drive_letter):
+    """Windows volume serial for 'D:' (lets the app find a drive that comes
+    back under a different letter). None elsewhere."""
+    if not drive_letter or not hasattr(ctypes, "windll"):
+        return None
+    try:
+        serial = ctypes.c_ulong(0)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(
+            ctypes.c_wchar_p(drive_letter + "\\"), None, 0,
+            ctypes.byref(serial), None, None, None, 0)
+        return serial.value if ok else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _volumes_for_paths(paths):
+    vols = {}
+    for p in paths:
+        d = p[:2].upper() if len(p) >= 2 and p[1] == ":" and p[0] in string.ascii_letters else ""
+        if d and d not in vols:
+            s = _volume_serial(d)
+            if s is not None:
+                vols[d] = s
+    return vols
+
+
+def record_moves(log_path, dest, moves):
+    """Append one batch to the app's move log, in the app's format."""
+    if not moves:
+        return
+    try:
+        with open(log_path, "r", encoding="utf-8") as f:
+            batches = json.load(f)
+        if not isinstance(batches, list):
+            batches = []
+    except (OSError, ValueError):
+        batches = []
+    all_paths = [dest] + [m["from"] for m in moves] + [m["to"] for m in moves]
+    batches.append({
+        "id": str(uuid.uuid4()),
+        "time": time.time(),
+        "dest": dest,
+        "moves": moves,
+        "volumes": _volumes_for_paths(all_paths),
+    })
+    tmp = log_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(batches, f, indent=2)
+    os.replace(tmp, log_path)
 
 
 def main():
@@ -144,6 +234,9 @@ def main():
                          help="Show what would be moved without actually moving anything.")
     parser.add_argument("--list", action="store_true",
                          help="List the cached scans found and exit (no moving).")
+    parser.add_argument("--no-log", action="store_true",
+                         help="Don't record the moves in the app's move log (they then can't be "
+                              "reverted from the browser app).")
     args = parser.parse_args()
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -153,11 +246,26 @@ def main():
         list_cached_scans(cache_dir)
         return
 
+    if not os.path.isdir(cache_dir):
+        print(f"No cache folder at {cache_dir} - scan some folders in the browser app first, "
+              "or point --cache-dir at an existing .dif_cache folder.")
+        sys.exit(1)
+
     dest = args.dest
     if not dest:
-        dest = input("Destination folder for duplicate copies: ").strip().strip('"')
+        try:
+            dest = input("Destination folder for duplicate copies: ")
+        except EOFError:  # run non-interactively without --dest
+            dest = ""
+    dest = (dest or "").strip().strip('"').strip()
     if not dest:
         print("No destination given - nothing to do.")
+        sys.exit(1)
+    # Absolute, so the move log (and the app's revert) don't depend on the
+    # folder this happened to be run from.
+    dest = os.path.abspath(os.path.expanduser(dest))
+    if os.path.exists(dest) and not os.path.isdir(dest):
+        print(f"Destination exists but is not a folder: {dest}")
         sys.exit(1)
 
     print(f"Loading cached scans from: {cache_dir}")
@@ -177,12 +285,52 @@ def main():
     if not args.dry_run:
         os.makedirs(dest, exist_ok=True)
 
-    moved_count = 0
-    skipped_missing = 0
-    skipped_changed = 0
-    freed_bytes = 0
+    counters = {"moved": 0, "missing": 0, "changed": 0, "same_file": 0, "freed": 0}
     errors = []
+    moves = []  # {"from", "to"} for the app's move log
+    try:
+        move_groups(candidate_groups, args, dest, moves, errors, counters)
+    except KeyboardInterrupt:
+        print("\nInterrupted - stopping. Files moved so far are still recorded for revert.")
+    finally:
+        # Record whatever moved, even after Ctrl+C or an unexpected error.
+        if moves and not args.no_log:
+            try:
+                record_moves(os.path.join(script_dir, MOVE_LOG_NAME), dest, moves)
+            except OSError as e:
+                print(f"\nWARNING: could not write the move log ({e}). Moved files:")
+                for m in moves:
+                    print(f"  {m['from']} -> {m['to']}")
+    moved_count, freed_bytes = counters["moved"], counters["freed"]
+    skipped_missing, skipped_changed = counters["missing"], counters["changed"]
+    skipped_same_file = counters["same_file"]
 
+    print()
+    verb = "Would move" if args.dry_run else "Moved"
+    freed_verb = "would free" if args.dry_run else "freed"
+    print(f"{verb} {moved_count} file(s), {freed_verb} {human_size(freed_bytes)}.")
+    if moves and not args.no_log:
+        print("These moves can be undone from the browser app (\"Revert moved files\").")
+    if skipped_missing:
+        print(f"Skipped {skipped_missing} file(s) that no longer exist on disk.")
+    if skipped_changed:
+        print(f"Skipped {skipped_changed} file(s) whose size changed since they were cached.")
+    if skipped_same_file:
+        print(f"Ignored {skipped_same_file} path(s) that are another name for a file already counted "
+              "(symlink, hard link, or different letter case) - not real duplicates.")
+    if errors:
+        print(f"\n{len(errors)} error(s):")
+        for e in errors[:20]:
+            print(f"  {e}")
+        if len(errors) > 20:
+            print(f"  ...and {len(errors) - 20} more")
+
+
+def move_groups(candidate_groups, args, dest, moves, errors, counters):
+    """Re-verify each cached duplicate group against the live files and move
+    all but one copy of each into dest. Appends to moves/errors and updates
+    counters in place, so partial progress survives an interruption."""
+    seen_inodes = {}  # (dev, ino) -> first path seen for that physical file
     for group in candidate_groups:
         # Re-verify each candidate against the live file - it must still
         # exist and match the cached size; unless --trust-cache, it also
@@ -191,20 +339,36 @@ def main():
         # your whole library.
         verified = []
         for path, entry in group:
+            # Copies already set aside in the destination (by an earlier run)
+            # don't count: otherwise one of them could be "kept" and the last
+            # copy in the library moved out as well.
+            if is_under(path, dest):
+                continue
             if not os.path.isfile(path):
-                skipped_missing += 1
+                counters["missing"] += 1
                 continue
             try:
                 st = os.stat(path)
             except OSError:
-                skipped_missing += 1
+                counters["missing"] += 1
                 continue
             if st.st_size != entry.get("size"):
-                skipped_changed += 1
+                counters["changed"] += 1
                 continue
-            if args.trust_cache:
+            # One physical file reachable by two cached paths (symlink, hard
+            # link, or D:/Pics vs d:/pics) is not a duplicate of itself.
+            if st.st_ino:
+                key = (st.st_dev, st.st_ino)
+                if key in seen_inodes and seen_inodes[key] != path:
+                    counters["same_file"] += 1
+                    continue
+                seen_inodes[key] = path
+            mtime_matches = abs((entry.get("mtime") or 0) - st.st_mtime) <= 1e-6
+            if args.trust_cache and mtime_matches:
                 real_hash = entry["sha256"]
             else:
+                # Not trusting the cache, or the file was modified since it
+                # was hashed (same size, new mtime): hash it fresh.
                 try:
                     real_hash = sha256_file(path)
                 except OSError as e:
@@ -221,7 +385,7 @@ def main():
         for files in fresh_groups.values():
             if len(files) < 2:
                 continue
-            files.sort(key=lambda t: t[2])  # sort by mtime ascending
+            files.sort(key=lambda t: (t[2], t[0]))  # mtime ascending; path breaks ties
             keep_index = 0 if args.keep == "oldest" else len(files) - 1
             to_move = [f for i, f in enumerate(files) if i != keep_index]
 
@@ -229,32 +393,18 @@ def main():
                 base = os.path.basename(path)
                 if args.dry_run:
                     print(f"  [dry-run] would move: {path}  ({human_size(size)})")
-                    moved_count += 1
-                    freed_bytes += size
+                    counters["moved"] += 1
+                    counters["freed"] += size
                     continue
                 target = unique_dest_path(dest, base)
                 try:
                     shutil.move(path, target)
+                    moves.append({"from": path, "to": target})
                     print(f"  moved: {path}\n      -> {target}")
-                    moved_count += 1
-                    freed_bytes += size
+                    counters["moved"] += 1
+                    counters["freed"] += size
                 except OSError as e:
                     errors.append(f"{path}: {e}")
-
-    print()
-    verb = "Would move" if args.dry_run else "Moved"
-    freed_verb = "would free" if args.dry_run else "freed"
-    print(f"{verb} {moved_count} file(s), {freed_verb} {human_size(freed_bytes)}.")
-    if skipped_missing:
-        print(f"Skipped {skipped_missing} file(s) that no longer exist on disk.")
-    if skipped_changed:
-        print(f"Skipped {skipped_changed} file(s) whose size changed since they were cached.")
-    if errors:
-        print(f"\n{len(errors)} error(s):")
-        for e in errors[:20]:
-            print(f"  {e}")
-        if len(errors) > 20:
-            print(f"  ...and {len(errors) - 20} more")
 
 
 if __name__ == "__main__":
