@@ -1,15 +1,16 @@
 @echo off
+REM Windows counterpart of move_cached_duplicates.command (macOS / Linux).
 REM Runs move_cached_duplicates.py using the venv's Python if it exists,
 REM otherwise whatever "python" is on PATH. Double-click this to run it
 REM interactively (it will prompt for a destination folder), or pass
 REM arguments the same way you would to the .py file, e.g.:
 REM   move_cached_duplicates.bat --dest "D:\DuplicatesToReview" --dry-run
-cd /d "%~dp0"
+REM No "cd": a relative --dest stays relative to where you ran this from.
 
-if exist venv\Scripts\python.exe (
-    venv\Scripts\python.exe move_cached_duplicates.py %*
+if exist "%~dp0venv\Scripts\python.exe" (
+    "%~dp0venv\Scripts\python.exe" "%~dp0move_cached_duplicates.py" %*
 ) else (
-    python move_cached_duplicates.py %*
+    python "%~dp0move_cached_duplicates.py" %*
 )
 
 pause

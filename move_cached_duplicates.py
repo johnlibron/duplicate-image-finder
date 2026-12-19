@@ -12,11 +12,10 @@ between two *different* scans (e.g. the same photo saved under both a
 "Pictures" folder and an "iPhone backup" folder you scanned separately).
 
 IMPORTANT - run this on the same machine where the cache was built. The
-cache stores absolute file paths, so a cache built by scanning your Mac's
-drives is useless on a Windows laptop and vice versa. To use this on
-Windows: run `run.bat` there, scan your Windows folders/drives once
-through the browser app (so .dif_cache has Windows paths in it), then
-run this script on that same machine.
+cache stores absolute file paths, so a cache built on a Mac (/Volumes/...)
+means nothing on Windows (D:\\...) and vice versa. On each machine, start the
+app (run.sh / run.command on macOS, run.bat on Windows), scan your folders
+once through the browser, then run this script on that same machine.
 
 COVERAGE NOTE: a file only ends up in the cache with a saved hash if it
 shared its file size with at least one other file during the scan that
@@ -36,7 +35,14 @@ Every real (non --dry-run) move is recorded in the app's move log
 (.dif_move_log.json next to this script), so the browser app's "Revert
 moved files" button can put the files back.
 
-Usage examples:
+Usage examples (macOS / Linux - or double-click move_cached_duplicates.command):
+    python3 move_cached_duplicates.py --dest "/Volumes/Backup/DuplicatesToReview"
+    python3 move_cached_duplicates.py --dest ~/Dupes --dry-run
+    python3 move_cached_duplicates.py --dest ~/Dupes --keep oldest
+    python3 move_cached_duplicates.py --list
+    python3 move_cached_duplicates.py --dest ~/Dupes --cache-dir "/Volumes/Backup/.dif_cache"
+
+Usage examples (Windows - or double-click move_cached_duplicates.bat):
     python move_cached_duplicates.py --dest "D:\\DuplicatesToReview"
     python move_cached_duplicates.py --dest "D:\\Dupes" --dry-run
     python move_cached_duplicates.py --dest "D:\\Dupes" --keep oldest
@@ -44,15 +50,18 @@ Usage examples:
     python move_cached_duplicates.py --dest "D:\\Dupes" --cache-dir "C:\\some\\other\\.dif_cache"
 
 No external dependencies - just the Python standard library - so this
-runs with a plain `python` install; no venv or `pip install` needed.
+runs with a plain `python` / `python3` install; no venv or `pip install`
+needed.
 """
 import argparse
 import ctypes
 import hashlib
 import json
 import os
+import plistlib
 import shutil
 import string
+import subprocess
 import sys
 import time
 import uuid
@@ -166,25 +175,47 @@ def is_under(path, folder):
 
 
 # --- Move log shared with the browser app -----------------------------------
-def _volume_serial(drive_letter):
-    """Windows volume serial for 'D:' (lets the app find a drive that comes
-    back under a different letter). None elsewhere."""
-    if not drive_letter or not hasattr(ctypes, "windll"):
-        return None
-    try:
-        serial = ctypes.c_ulong(0)
-        ok = ctypes.windll.kernel32.GetVolumeInformationW(
-            ctypes.c_wchar_p(drive_letter + "\\"), None, 0,
-            ctypes.byref(serial), None, None, None, 0)
-        return serial.value if ok else None
-    except Exception:  # noqa: BLE001
-        return None
+def _volume_root(path):
+    """'D:' for 'D:\\a', '/Volumes/Name' for '/Volumes/Name/a', else ''."""
+    if len(path) >= 2 and path[1] == ":" and path[0] in string.ascii_letters:
+        return path[:2].upper()
+    parts = path.split("/")
+    if len(parts) >= 3 and parts[0] == "" and parts[1] == "Volumes" and parts[2]:
+        return "/Volumes/" + parts[2]
+    return ""
+
+
+def _volume_serial(root):
+    """Stable ID of the external volume at root - the Windows volume serial
+    or the macOS volume UUID - so the app can still revert these moves after
+    the drive comes back under a new letter or /Volumes name. None if it
+    can't be read."""
+    if len(root) == 2 and root[1] == ":":
+        if not hasattr(ctypes, "windll"):
+            return None
+        try:
+            serial = ctypes.c_ulong(0)
+            ok = ctypes.windll.kernel32.GetVolumeInformationW(
+                ctypes.c_wchar_p(root + "\\"), None, 0,
+                ctypes.byref(serial), None, None, None, 0)
+            return serial.value if ok else None
+        except Exception:  # noqa: BLE001
+            return None
+    if sys.platform == "darwin" and root.startswith("/Volumes/"):
+        try:
+            out = subprocess.run(["diskutil", "info", "-plist", root],
+                                 capture_output=True, timeout=10)
+            if out.returncode == 0:
+                return plistlib.loads(out.stdout).get("VolumeUUID") or None
+        except Exception:  # noqa: BLE001
+            return None
+    return None
 
 
 def _volumes_for_paths(paths):
     vols = {}
     for p in paths:
-        d = p[:2].upper() if len(p) >= 2 and p[1] == ":" and p[0] in string.ascii_letters else ""
+        d = _volume_root(p)
         if d and d not in vols:
             s = _volume_serial(d)
             if s is not None:
