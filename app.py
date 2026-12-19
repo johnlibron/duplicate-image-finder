@@ -29,13 +29,14 @@ from pathlib import Path
 from flask import Flask, request, jsonify, send_file, render_template
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageOps
     # These are the user's own local photos, not untrusted uploads, so the
     # "decompression bomb" guard (which warns/errors on very large images,
     # e.g. panoramas or big scans) just adds noise here - disable it.
     Image.MAX_IMAGE_PIXELS = None
 except ImportError:
     Image = None
+    ImageOps = None
 
 try:
     import imagehash
@@ -59,6 +60,10 @@ MIN_PHOTO_DIMENSION = 150
 
 # Name fragments that strongly suggest "this is a UI asset, not a photo".
 ICON_NAME_HINTS = ("icon", "favicon", "logo", "sprite", "avatar", "emoji", "badge", "wordmark")
+# A name hint alone isn't enough to skip a file ("Silicon Valley.jpg",
+# "iconic view.jpg"): it's only treated as a UI asset if it's also below this
+# size. Real icons/logos/sprites are rarely this big.
+ICON_HINT_MAX_DIMENSION = 1024
 
 # Directories that are never someone's photo library - skip them outright
 # so app/system clutter never shows up as "duplicate photos".
@@ -75,6 +80,42 @@ app = Flask(__name__)
 
 JOBS = {}
 JOBS_LOCK = threading.Lock()
+
+# --- Local-only request guard ---------------------------------------------
+# The server binds to 127.0.0.1, but any web page open in the same browser can
+# still send requests to it. Without a check, a malicious site could POST to
+# /api/delete/start (a text/plain "simple" request needs no CORS preflight)
+# and delete files, or use DNS rebinding to read /api/file. So: only accept
+# requests addressed to our own host name, and reject state-changing requests
+# whose Origin is some other site.
+ALLOWED_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}
+ALLOWED_ORIGINS = {f"http://{h}" for h in ALLOWED_HOSTS}
+
+
+@app.before_request
+def local_only_guard():
+    if (request.host or "").lower() not in ALLOWED_HOSTS:
+        return jsonify({"error": "Forbidden host"}), 403
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("Origin")
+        # Browsers always send Origin on cross-site POSTs; same-origin fetches
+        # send ours. No Origin at all means a non-browser client (curl, tests).
+        if origin is not None and origin.rstrip("/").lower() not in ALLOWED_ORIGINS:
+            return jsonify({"error": "Forbidden origin"}), 403
+    return None
+
+
+def json_body():
+    """The request's JSON object, or {} if it's missing or not an object."""
+    data = request.get_json(force=True, silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def str_list(value):
+    """Keep only the non-empty strings of a list from a request body."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v]
 
 # On-disk hash caches, one file per unique set of scanned root folders, kept
 # under .dif_cache/ next to app.py. Each cache file is a dict keyed by
@@ -171,6 +212,16 @@ def remap_path(path, volumes, serials=None):
 def cache_id_for_roots(roots):
     key = "|".join(sorted(os.path.normpath(r) for r in roots))
     return hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+
+
+_CACHE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def is_valid_cache_id(cache_id):
+    """Cache ids come back from the browser, and are turned into file paths -
+    only accept the exact shape cache_id_for_roots produces, so an id like
+    '../../x' or 'index' can never read or delete some other file."""
+    return isinstance(cache_id, str) and bool(_CACHE_ID_RE.match(cache_id))
 
 
 def cache_file_path(cache_id):
@@ -271,8 +322,13 @@ def try_migrate_cache(roots, target_cache_id):
 # Every /api/move batch is recorded here so the UI can put files back where
 # they came from. Stored next to the caches; survives app restarts.
 MOVE_LOG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".dif_move_log.json")
-MOVE_LOG_LOCK = threading.Lock()
-DEFAULT_MOVE_DEST = r"E:\DuplicatesToReview"
+# Re-entrant: read-modify-write helpers hold it around write_move_log too.
+MOVE_LOG_LOCK = threading.RLock()
+# Pre-fill for the "Move Selected" dialog until a move has been made (after
+# that, the last destination used is offered instead). Override with the
+# DIF_MOVE_DEST environment variable, e.g. DIF_MOVE_DEST=E:\DuplicatesToReview
+DEFAULT_MOVE_DEST = os.environ.get("DIF_MOVE_DEST") or os.path.join(
+    os.path.expanduser("~"), "DuplicatesToReview")
 
 
 def read_move_log():
@@ -302,15 +358,37 @@ def append_move_batch(dest, moves):
     # Record the volume serial of every drive letter involved so a revert can
     # still find the files if a drive later comes back under a new letter.
     all_paths = [dest] + [m["from"] for m in moves] + [m["to"] for m in moves]
-    batches = read_move_log()
-    batches.append({
+    batch = {
         "id": str(uuid.uuid4()),
         "time": time.time(),
         "dest": dest,
         "moves": moves,
         "volumes": volumes_for_paths(all_paths),
-    })
-    write_move_log(batches)
+    }
+    # Read-modify-write under the lock: two move jobs finishing at the same
+    # moment must not overwrite each other's batch (that batch would then be
+    # impossible to revert).
+    with MOVE_LOG_LOCK:
+        batches = read_move_log()
+        batches.append(batch)
+        write_move_log(batches)
+
+
+def drop_reverted_moves(done_keys):
+    """Remove successfully reverted moves from the log. done_keys holds
+    (batch_id, from, to) tuples. Re-reads the log under the lock so a batch
+    appended by another job while the revert was running is kept."""
+    if not done_keys:
+        return
+    with MOVE_LOG_LOCK:
+        new_batches = []
+        for b in read_move_log():
+            rem = [m for m in b.get("moves", [])
+                   if (b.get("id"), m.get("from"), m.get("to")) not in done_keys]
+            if rem:
+                b["moves"] = rem
+                new_batches.append(b)
+        write_move_log(new_batches)
 
 
 def job_log(job, msg, cap=60):
@@ -325,47 +403,69 @@ def job_log(job, msg, cap=60):
 # --- Background file operations (move / delete / revert) -----------------
 # These run in a thread like scanning does, so the UI can show a live
 # per-file progress log instead of blocking on one big request.
+def same_path(a, b):
+    """True when a and b name the same file - including different spellings
+    of one file on a case-insensitive drive ('D:\\X\\a.jpg' vs 'd:\\x\\A.JPG',
+    or the same on a default macOS volume)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # one of them doesn't exist
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def unique_target(dest_dir, name):
+    """A path in dest_dir for `name` that doesn't overwrite anything already
+    there - appends ' (1)', ' (2)', ... to the name if needed."""
+    target = os.path.join(dest_dir, name)
+    stem, ext = os.path.splitext(name)
+    i = 1
+    while os.path.lexists(target):
+        target = os.path.join(dest_dir, f"{stem} ({i}){ext}")
+        i += 1
+    return target
+
+
 def run_move(job_id, paths, dest):
     job = JOBS[job_id]
     job["status"] = "running"
     job["total"] = len(paths)
-    moved, failed = [], []
+    moved, failed, succeeded = [], [], []
     try:
         os.makedirs(dest, exist_ok=True)
     except OSError as e:
         job["status"] = "error"
         job["error"] = f"Could not create destination: {e}"
         return
-    for p in paths:
-        if job.get("cancel"):
-            break
-        job["current"] = p
-        try:
-            base = os.path.basename(p)
-            target = os.path.join(dest, base)
-            if os.path.abspath(target) == os.path.abspath(p):
-                failed.append({"path": p, "error": "source and destination are the same"})
+    try:
+        for p in paths:
+            if job.get("cancel"):
+                break
+            job["current"] = p
+            try:
+                base = os.path.basename(p)
+                if same_path(os.path.join(dest, base), p):
+                    failed.append({"path": p, "error": "source and destination are the same"})
+                    job["failed"] += 1
+                    job_log(job, f"SKIP (same location): {base}")
+                else:
+                    target = unique_target(dest, base)
+                    shutil.move(p, target)
+                    moved.append({"from": p, "to": target})
+                    succeeded.append(p)
+                    job["ok"] += 1
+                    job_log(job, f"moved: {p}")
+            except OSError as e:
+                failed.append({"path": p, "error": str(e)})
                 job["failed"] += 1
-                job_log(job, f"SKIP (same location): {base}")
-            else:
-                if os.path.exists(target):
-                    stem, ext = os.path.splitext(base)
-                    i = 1
-                    while os.path.exists(target):
-                        target = os.path.join(dest, f"{stem} ({i}){ext}")
-                        i += 1
-                shutil.move(p, target)
-                moved.append({"from": p, "to": target})
-                job["ok"] += 1
-                job_log(job, f"moved: {p}")
-        except OSError as e:
-            failed.append({"path": p, "error": str(e)})
-            job["failed"] += 1
-            job_log(job, f"FAILED: {p} ({e})")
-        job["done"] += 1
-    append_move_batch(dest, moved)
-    job["failed_list"] = failed
-    job["dest"] = dest
+                job_log(job, f"FAILED: {p} ({e})")
+            job["done"] += 1
+    finally:
+        # Always record what DID move - even if something unexpected stopped
+        # the loop - so those files stay revertable.
+        append_move_batch(dest, moved)
+        job["failed_list"] = failed
+        job["succeeded"] = succeeded
+        job["dest"] = dest
     job["status"] = "done"
 
 
@@ -373,13 +473,14 @@ def run_delete(job_id, paths):
     job = JOBS[job_id]
     job["status"] = "running"
     job["total"] = len(paths)
-    failed = []
+    failed, succeeded = [], []
     for p in paths:
         if job.get("cancel"):
             break
         job["current"] = p
         try:
             os.remove(p)
+            succeeded.append(p)
             job["ok"] += 1
             job_log(job, f"deleted: {p}")
         except OSError as e:
@@ -388,68 +489,78 @@ def run_delete(job_id, paths):
             job_log(job, f"FAILED: {p} ({e})")
         job["done"] += 1
     job["failed_list"] = failed
+    job["succeeded"] = succeeded  # only these are gone (cancel leaves the rest)
+    job["status"] = "done"
+
+
+def revert_moves(job, targets):
+    """Move each (batch, move) in targets back from its 'to' path to its
+    original 'from' path, then drop the reverted moves from the log. Moves
+    that fail stay in the log so a retry can finish them."""
+    serials = drive_serials() if any(b.get("volumes") for b, _ in targets) else None
+    job["status"] = "running"
+    job["total"] = len(targets)
+    failed, restored, done_keys = [], [], set()
+    try:
+        for b, m in targets:
+            if job.get("cancel"):
+                break
+            vols = b.get("volumes") or {}
+            orig_from, orig_to = m.get("from"), m.get("to")
+            if not orig_from or not orig_to:  # malformed log entry
+                job["failed"] += 1
+                job["done"] += 1
+                continue
+            src = remap_path(orig_to, vols, serials)    # where the file sits now
+            dst = remap_path(orig_from, vols, serials)  # original location (current letter)
+            job["current"] = dst
+            try:
+                if not os.path.isfile(src):
+                    failed.append({"path": orig_from, "error": f"file no longer at the destination ({src})"})
+                    job["failed"] += 1
+                    job_log(job, f"MISSING: {src}")
+                elif os.path.lexists(dst):
+                    failed.append({"path": orig_from, "error": "original location already occupied"})
+                    job["failed"] += 1
+                    job_log(job, f"OCCUPIED: {dst}")
+                else:
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)
+                    shutil.move(src, dst)
+                    done_keys.add((b.get("id"), orig_from, orig_to))
+                    restored.append(orig_from)
+                    job["ok"] += 1
+                    job_log(job, f"restored: {dst}")
+            except OSError as e:
+                failed.append({"path": orig_from, "error": str(e)})
+                job["failed"] += 1
+                job_log(job, f"FAILED: {src} ({e})")
+            job["done"] += 1
+    finally:
+        drop_reverted_moves(done_keys)
+        # failed_list/restored use the ORIGINAL paths, which is what the UI
+        # tracks as "moved", so it can un-grey exactly the restored files.
+        job["failed_list"] = failed
+        job["restored"] = restored
     job["status"] = "done"
 
 
 def run_revert(job_id, batch_id=None):
+    """Reverts one batch: a specific one by id, or the most recent."""
     job = JOBS[job_id]
     batches = read_move_log()
     if not batches:
         job["status"] = "error"
         job["error"] = "Nothing to revert."
         return
-    # Pick the batch to revert: a specific one by id, or the most recent.
     if batch_id:
-        idx = next((i for i, b in enumerate(batches) if b.get("id") == batch_id), None)
-        if idx is None:
+        batch = next((b for b in batches if b.get("id") == batch_id), None)
+        if batch is None:
             job["status"] = "error"
             job["error"] = "That move batch no longer exists."
             return
     else:
-        idx = len(batches) - 1
-    batch = batches[idx]
-    moves = batch.get("moves", [])
-    vols = batch.get("volumes") or {}
-    serials = drive_serials() if vols else None
-    job["status"] = "running"
-    job["total"] = len(moves)
-    failed, reverted_tos = [], set()
-    for m in moves:
-        if job.get("cancel"):
-            break
-        orig_to = m.get("to")
-        src = remap_path(orig_to, vols, serials)       # where the file sits now
-        dst = remap_path(m.get("from"), vols, serials)  # original location (current letter)
-        job["current"] = dst
-        try:
-            if not os.path.isfile(src):
-                failed.append({"path": src, "error": "file no longer at the destination"})
-                job["failed"] += 1
-                job_log(job, f"MISSING: {src}")
-            elif os.path.exists(dst):
-                failed.append({"path": dst, "error": "original location already occupied"})
-                job["failed"] += 1
-                job_log(job, f"OCCUPIED: {dst}")
-            else:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.move(src, dst)
-                reverted_tos.add(orig_to)
-                job["ok"] += 1
-                job_log(job, f"restored: {dst}")
-        except OSError as e:
-            failed.append({"path": src, "error": str(e)})
-            job["failed"] += 1
-            job_log(job, f"FAILED: {src} ({e})")
-        job["done"] += 1
-    remaining = [m for m in moves if m.get("to") not in reverted_tos]
-    if remaining:
-        batch["moves"] = remaining
-        batches[idx] = batch
-    else:
-        del batches[idx]
-    write_move_log(batches)
-    job["failed_list"] = failed
-    job["status"] = "done"
+        batch = batches[-1]
+    revert_moves(job, [(batch, m) for m in batch.get("moves", [])])
 
 
 def run_revert_all(job_id):
@@ -460,48 +571,7 @@ def run_revert_all(job_id):
         job["status"] = "error"
         job["error"] = "Nothing to revert."
         return
-    all_moves = [(b, m) for b in reversed(batches) for m in b.get("moves", [])]
-    serials = drive_serials()
-    job["status"] = "running"
-    job["total"] = len(all_moves)
-    failed, reverted_ids = [], set()
-    for b, m in all_moves:
-        if job.get("cancel"):
-            break
-        vols = b.get("volumes") or {}
-        src = remap_path(m.get("to"), vols, serials)
-        dst = remap_path(m.get("from"), vols, serials)
-        job["current"] = dst
-        try:
-            if not os.path.isfile(src):
-                failed.append({"path": src, "error": "file no longer at the destination"})
-                job["failed"] += 1
-                job_log(job, f"MISSING: {src}")
-            elif os.path.exists(dst):
-                failed.append({"path": dst, "error": "original location already occupied"})
-                job["failed"] += 1
-                job_log(job, f"OCCUPIED: {dst}")
-            else:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.move(src, dst)
-                reverted_ids.add(id(m))
-                job["ok"] += 1
-                job_log(job, f"restored: {dst}")
-        except OSError as e:
-            failed.append({"path": src, "error": str(e)})
-            job["failed"] += 1
-            job_log(job, f"FAILED: {src} ({e})")
-        job["done"] += 1
-    # Keep only moves that were NOT successfully reverted.
-    new_batches = []
-    for b in batches:
-        rem = [m for m in b.get("moves", []) if id(m) not in reverted_ids]
-        if rem:
-            b["moves"] = rem
-            new_batches.append(b)
-    write_move_log(new_batches)
-    job["failed_list"] = failed
-    job["status"] = "done"
+    revert_moves(job, [(b, m) for b in reversed(batches) for m in b.get("moves", [])])
 
 
 def run_revert_paths(job_id, paths):
@@ -509,52 +579,12 @@ def run_revert_paths(job_id, paths):
     used by the per-group 'Revert moved' button."""
     job = JOBS[job_id]
     want = set(paths)
-    batches = read_move_log()
-    targets = [(b, m) for b in batches for m in b.get("moves", []) if m.get("from") in want]
+    targets = [(b, m) for b in read_move_log() for m in b.get("moves", []) if m.get("from") in want]
     if not targets:
         job["status"] = "error"
         job["error"] = "Those files are not in the move log."
         return
-    serials = drive_serials()
-    job["status"] = "running"
-    job["total"] = len(targets)
-    failed, done_ids = [], set()
-    for b, m in targets:
-        if job.get("cancel"):
-            break
-        vols = b.get("volumes") or {}
-        src = remap_path(m.get("to"), vols, serials)
-        dst = remap_path(m.get("from"), vols, serials)
-        job["current"] = dst
-        try:
-            if not os.path.isfile(src):
-                failed.append({"path": src, "error": "file no longer at the destination"})
-                job["failed"] += 1
-                job_log(job, f"MISSING: {src}")
-            elif os.path.exists(dst):
-                failed.append({"path": dst, "error": "original location already occupied"})
-                job["failed"] += 1
-                job_log(job, f"OCCUPIED: {dst}")
-            else:
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                shutil.move(src, dst)
-                done_ids.add(id(m))
-                job["ok"] += 1
-                job_log(job, f"restored: {dst}")
-        except OSError as e:
-            failed.append({"path": src, "error": str(e)})
-            job["failed"] += 1
-            job_log(job, f"FAILED: {src} ({e})")
-        job["done"] += 1
-    new_batches = []
-    for b in batches:
-        rem = [m for m in b.get("moves", []) if id(m) not in done_ids]
-        if rem:
-            b["moves"] = rem
-            new_batches.append(b)
-    write_move_log(new_batches)
-    job["failed_list"] = failed
-    job["status"] = "done"
+    revert_moves(job, targets)
 
 
 def start_op_job(kind, target, *args):
@@ -562,7 +592,17 @@ def start_op_job(kind, target, *args):
     with JOBS_LOCK:
         JOBS[job_id] = {"status": "starting", "cancel": False, "kind": kind,
                         "total": 0, "done": 0, "ok": 0, "failed": 0, "log": [], "current": ""}
-    threading.Thread(target=target, args=(job_id, *args), daemon=True).start()
+
+    def runner():
+        try:
+            target(job_id, *args)
+        except Exception as e:  # noqa: BLE001
+            # Never leave the UI polling a job that silently died.
+            job = JOBS[job_id]
+            job["status"] = "error"
+            job["error"] = f"{type(e).__name__}: {e}"
+
+    threading.Thread(target=runner, daemon=True).start()
     return job_id
 
 
@@ -573,14 +613,49 @@ GENERIC_FOLDERS = {
     "dcim", "iphone", "iphonedata", "iphone data", "movies", "movie", "videos", "video",
     "downloads", "download", "screenshots", "screenshot", "whatsapp", "viber", "messenger",
     "telegram", "instagram", "facebook", "backup", "backups", "new folder", "untitled",
-    "samsung a31", "iphone 8 photos", "iphone pics",
+    "iphone pics",
 }
-_DATE_FROM_NAME = re.compile(r"(19|20)\d{2}[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])")
+# Personal additions (e.g. a folder named after the person whose phone it
+# was) can go in .dif_generic_folders.txt next to app.py - one folder name per
+# line, '#' for comments. That file is git-ignored so names stay private.
+GENERIC_FOLDERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".dif_generic_folders.txt")
+
+
+def load_extra_generic_folders(path=GENERIC_FOLDERS_FILE):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return {ln.strip().lower() for ln in f if ln.strip() and not ln.lstrip().startswith("#")}
+    except OSError:
+        return set()
+
+
+GENERIC_FOLDERS |= load_extra_generic_folders()
+# (?<!\d): don't pick a "date" out of the middle of a longer number, e.g. a
+# millisecond timestamp like 1563201905123 is not 2019-05-12.
+_DATE_FROM_NAME = re.compile(r"(?<!\d)(19|20)\d{2}[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])")
 _EXIF_DATE = re.compile(r"^(\d{4}):(\d{2}):(\d{2})")
 _BRACKET = re.compile(r"\s*[\[(].*?[\])]\s*$")           # trailing "[July 2017]"
 _DCIM_SUB = re.compile(r"^\d{3}[a-z_]", re.I)            # 107_FUJI, 100GOPRO
 _DATEISH = re.compile(r"^(19|20)\d{2}([-_. ]|$)")        # 2019-08-22, 2020...
 MIN_VALID_YEAR = 2000
+EXIF_IFD_POINTER = 0x8769   # sub-IFD that holds DateTimeOriginal
+TAG_DATETIME_ORIGINAL = 36867
+TAG_DATETIME = 306          # IFD0 "last modified" - only a fallback
+
+
+def parse_exif_date(val):
+    """datetime from an EXIF 'YYYY:MM:DD HH:MM:SS' string, or None for
+    blank/placeholder/invalid values like '0000:00:00 00:00:00'."""
+    m = _EXIF_DATE.match(str(val or "").strip())
+    if not m:
+        return None
+    y, mo, d = (int(x) for x in m.groups())
+    if y < MIN_VALID_YEAR:
+        return None
+    try:
+        return datetime.datetime(y, mo, max(1, d))
+    except ValueError:
+        return None
 
 
 def exif_date(path):
@@ -592,15 +667,16 @@ def exif_date(path):
             ex = im.getexif()
             if not ex:
                 return None
-            # 36867 DateTimeOriginal, 306 DateTime
-            for tag in (36867, 306):
-                val = ex.get(tag)
-                if val:
-                    m = _EXIF_DATE.match(str(val))
-                    if m:
-                        y, mo, d = (int(x) for x in m.groups())
-                        if y >= MIN_VALID_YEAR:
-                            return datetime.datetime(y, mo, max(1, d))
+            # DateTimeOriginal lives in the Exif sub-IFD, not IFD0 - getexif()
+            # alone only exposes IFD0, where 306 is the *modification* time.
+            try:
+                original = ex.get_ifd(EXIF_IFD_POINTER).get(TAG_DATETIME_ORIGINAL)
+            except Exception:
+                original = None
+            for val in (original, ex.get(TAG_DATETIME_ORIGINAL), ex.get(TAG_DATETIME)):
+                dt = parse_exif_date(val)
+                if dt:
+                    return dt
     except Exception:
         pass
     return None
@@ -665,8 +741,18 @@ def event_name_from_path(path, root):
     return None
 
 
+_WINDOWS_RESERVED = {"con", "prn", "aux", "nul",
+                     *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+
+
 def sanitize_folder(name):
-    return re.sub(r'[<>:"/\\|?*]', "", name).strip().rstrip(".") or "Untitled"
+    """Make an event label safe as a folder name on every OS: no reserved
+    characters, no control characters, no trailing dots/spaces (Windows strips
+    them), and not a reserved device name like CON or NUL."""
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", name).strip().rstrip(". ")
+    if clean.lower() in _WINDOWS_RESERVED:
+        clean = f"{clean}_"
+    return clean or "Untitled"
 
 
 def month_bucket(cache_data, path, is_img, size, mtime):
@@ -754,40 +840,36 @@ def run_organize_apply(job_id, plan):
     job["status"] = "running"
     job["total"] = len(moves_in)
     moved, failed = [], []
-    for m in moves_in:
-        if job.get("cancel"):
-            break
-        src, target_dir, name = m["from"], m["dir"], m["name"]
-        job["current"] = src
-        try:
-            if not os.path.isfile(src):
-                failed.append({"path": src, "error": "file no longer exists"})
+    try:
+        for m in moves_in:
+            if job.get("cancel"):
+                break
+            src, target_dir, name = m["from"], m["dir"], m["name"]
+            job["current"] = src
+            try:
+                if not os.path.isfile(src):
+                    failed.append({"path": src, "error": "file no longer exists"})
+                    job["failed"] += 1
+                    job["done"] += 1
+                    continue
+                os.makedirs(target_dir, exist_ok=True)
+                target = unique_target(target_dir, name)
+                shutil.move(src, target)
+                moved.append({"from": src, "to": target})
+                job["ok"] += 1
+                job_log(job, f"organized: {src}")
+            except OSError as e:
+                failed.append({"path": src, "error": str(e)})
                 job["failed"] += 1
-                job["done"] += 1
-                continue
-            os.makedirs(target_dir, exist_ok=True)
-            target = os.path.join(target_dir, name)
-            if os.path.exists(target):
-                stem, ext = os.path.splitext(name)
-                i = 1
-                while os.path.exists(target):
-                    target = os.path.join(target_dir, f"{stem} ({i}){ext}")
-                    i += 1
-            shutil.move(src, target)
-            moved.append({"from": src, "to": target})
-            job["ok"] += 1
-            job_log(job, f"organized: {src}")
-        except OSError as e:
-            failed.append({"path": src, "error": str(e)})
-            job["failed"] += 1
-            job_log(job, f"FAILED: {src} ({e})")
-        job["done"] += 1
-    append_move_batch(plan.get("target_root", ""), moved)  # revertable like any move
+                job_log(job, f"FAILED: {src} ({e})")
+            job["done"] += 1
+    finally:
+        append_move_batch(plan.get("target_root", ""), moved)  # revertable like any move
+        job["failed_list"] = failed
     try:
         carry_hashes_to_organized(plan.get("target_root", ""), moved)
     except Exception:
         pass  # cache carry-over is an optimization - never fail the organize
-    job["failed_list"] = failed
     job["status"] = "done"
 
 
@@ -1056,20 +1138,56 @@ def sha256_file(path, block_size=1 << 20):
     return h.hexdigest()
 
 
+def has_icon_name_hint(path):
+    name = os.path.splitext(os.path.basename(path))[0].lower()
+    return any(hint in name for hint in ICON_NAME_HINTS)
+
+
 def is_probably_real_photo(path):
     """Best-effort filter to exclude app icons, UI sprites, favicons, and
     cached thumbnails so only actual photos get scanned."""
-    name = os.path.splitext(os.path.basename(path))[0].lower()
-    if any(hint in name for hint in ICON_NAME_HINTS):
-        return False
+    hinted = has_icon_name_hint(path)
     if Image is None:
-        return True  # can't check dimensions without Pillow - don't over-filter
+        # Can't check dimensions without Pillow: go by name alone, but don't
+        # otherwise over-filter.
+        return not hinted
     try:
         with Image.open(path) as im:
             w, h = im.size
-        return max(w, h) >= MIN_PHOTO_DIMENSION
     except Exception:
         return True  # unreadable - let the rest of the pipeline decide
+    biggest = max(w, h)
+    if biggest < MIN_PHOTO_DIMENSION:
+        return False
+    # "icon"/"logo"/... in the name only counts for smallish images, so a
+    # real photo called "Silicon Valley.jpg" isn't silently skipped.
+    return not (hinted and biggest < ICON_HINT_MAX_DIMENSION)
+
+
+def link_similar(phashes, threshold, uf, should_cancel=None):
+    """Union every pair of 64-bit perceptual hashes within `threshold` bits.
+
+    Exact for any library size: compares each hash against all later ones
+    with numpy (vectorised XOR + popcount), which handles tens of thousands
+    of images in seconds. (The old fallback for >3000 images only compared
+    hashes sharing their top 16 bits, silently missing most matches.)"""
+    import numpy as np  # imagehash depends on numpy, so it's always present here
+    n = len(phashes)
+    if n < 2:
+        return
+    vals = np.array([int(str(ph), 16) for ph in phashes], dtype=np.uint64)
+    popcount = getattr(np, "bitwise_count", None)  # numpy >= 2.0
+    if popcount is None:
+        lut = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+        def popcount(x):
+            return lut[x.view(np.uint8)].reshape(-1, 8).sum(axis=1)
+    for i in range(n - 1):
+        dist = popcount(vals[i + 1:] ^ vals[i])
+        for j in np.flatnonzero(dist <= threshold):
+            uf.union(i, i + 1 + int(j))
+        if should_cancel is not None and i % 256 == 0 and should_cancel():
+            raise Cancelled()
 
 
 def is_junk_dir(name):
@@ -1080,17 +1198,9 @@ def run_scan(job_id, roots, options):
     job = JOBS[job_id]
 
     cache_id = cache_id_for_roots(roots)
-    cache_data = load_cache_file(cache_id)
-    if not cache_data:
-        # Maybe this drive came back under a new letter - reuse the old cache.
-        migrated = try_migrate_cache(roots, cache_id)
-        if migrated:
-            cache_data = migrated
-    for extra_id in (options.get("extra_cache_ids") or []):
-        if extra_id == cache_id:
-            continue
-        for p, entry in load_cache_file(extra_id).items():
-            cache_data.setdefault(p, entry)
+    cache_data = {}
+    cache_loaded = False  # never overwrite a cache file we didn't manage to read
+    extra_ids = [c for c in str_list(options.get("extra_cache_ids")) if is_valid_cache_id(c)]
 
     try:
         job["status"] = "scanning"
@@ -1099,9 +1209,32 @@ def run_scan(job_id, roots, options):
         job["log"] = []
         job["found"] = 0
 
+        # Inside the try: a corrupt cache must end in a reported error, not a
+        # dead thread with the UI stuck on "starting".
+        cache_data = load_cache_file(cache_id)
+        if not isinstance(cache_data, dict):
+            cache_data = {}
+        cache_loaded = True
+        if not cache_data:
+            # Maybe this drive came back under a new letter - reuse the old cache.
+            migrated = try_migrate_cache(roots, cache_id)
+            if migrated:
+                cache_data = migrated
+        for extra_id in extra_ids:
+            if extra_id == cache_id:
+                continue
+            extra = load_cache_file(extra_id)
+            if isinstance(extra, dict):
+                for p, entry in extra.items():
+                    cache_data.setdefault(p, entry)
+
         include_videos = bool(options.get("include_videos"))
         detect_similar = bool(options.get("detect_similar"))
-        threshold = int(options.get("similarity_threshold", 5))
+        try:
+            threshold = int(options.get("similarity_threshold", 5))
+        except (TypeError, ValueError):
+            threshold = 5
+        threshold = max(0, min(64, threshold))  # a 64-bit hash: 0..64 bits apart
 
         photos_only = options.get("photos_only", True)
 
@@ -1139,15 +1272,32 @@ def run_scan(job_id, roots, options):
         skipped_non_photo = 0
         size_map = {}
         file_meta = {}
+        seen_inodes = set()
         for full, is_img in candidates:
+            job["current"] = full
+            if job.get("cancel"):
+                raise Cancelled()  # this phase opens every image on a cold scan
             try:
                 stat = os.stat(full)
             except OSError:
                 continue
             size, mtime = stat.st_size, stat.st_mtime
+            if size == 0:
+                continue  # empty/corrupt file - not a photo, and not a "duplicate"
+            # The same physical file reached by two different paths (a symlink,
+            # a hard link, or a case-variant path on a case-insensitive drive)
+            # must not be reported as its own duplicate - deleting "one copy"
+            # would delete the only copy.
+            if stat.st_ino:
+                inode = (stat.st_dev, stat.st_ino)
+                if inode in seen_inodes:
+                    continue
+                seen_inodes.add(inode)
             if is_img and photos_only:
                 cached_photo = get_cached_hash(cache_data, full, size, mtime, "photo")
-                if cached_photo is None:
+                # Re-check old "not a photo" verdicts that came from the name
+                # hint alone - that rule is now size-aware.
+                if cached_photo is None or (cached_photo is False and has_icon_name_hint(full)):
                     cached_photo = is_probably_real_photo(full)
                     set_cached_hash(cache_data, full, size, mtime, photo=cached_photo)
                 if not cached_photo:
@@ -1238,24 +1388,7 @@ def run_scan(job_id, roots, options):
 
             n = len(phashes)
             uf = UnionFind(n)
-            if n <= 3000:
-                for i in range(n):
-                    for j in range(i + 1, n):
-                        if phashes[i] - phashes[j] <= threshold:
-                            uf.union(i, j)
-            else:
-                # Approximate but much faster: only compare images whose
-                # hashes share the same top 16 bits.
-                buckets = {}
-                for i, ph in enumerate(phashes):
-                    key = int(str(ph), 16) >> 48
-                    buckets.setdefault(key, []).append(i)
-                for idxs in buckets.values():
-                    for a in range(len(idxs)):
-                        for b in range(a + 1, len(idxs)):
-                            i, j = idxs[a], idxs[b]
-                            if phashes[i] - phashes[j] <= threshold:
-                                uf.union(i, j)
+            link_similar(phashes, threshold, uf, should_cancel=lambda: job.get("cancel"))
 
             clusters = {}
             for i in range(n):
@@ -1297,29 +1430,32 @@ def run_scan(job_id, roots, options):
         job["status"] = "error"
         job["error"] = str(e)
     finally:
-        save_cache_file(cache_id, cache_data)
-        now = time.time()
-        index = load_cache_index()
-        prev = index.get(cache_id, {})
-        index[cache_id] = {
-            "roots": roots,
-            "created": prev.get("created", now),
-            "updated": now,
-            "last_used": now,
-            "file_count": len(cache_data),
-            "volumes": volumes_for_paths(roots),  # for drive-letter remap
-        }
-        for extra_id in (options.get("extra_cache_ids") or []):
-            if extra_id != cache_id and extra_id in index:
-                index[extra_id]["last_used"] = now
-        save_cache_index(index)
+        if cache_loaded:
+            save_cache_file(cache_id, cache_data)
+            now = time.time()
+            index = load_cache_index()
+            prev = index.get(cache_id, {})
+            index[cache_id] = {
+                "roots": roots,
+                "created": prev.get("created", now),
+                "updated": now,
+                "last_used": now,
+                "file_count": len(cache_data),
+                "volumes": volumes_for_paths(roots),  # for drive-letter remap
+            }
+            for extra_id in extra_ids:
+                if extra_id != cache_id and extra_id in index:
+                    index[extra_id]["last_used"] = now
+            save_cache_index(index)
 
 
 @app.route("/api/scan/start", methods=["POST"])
 def api_scan_start():
-    data = request.get_json(force=True) or {}
-    roots = [r for r in data.get("roots", []) if os.path.isdir(r)]
-    options = data.get("options", {})
+    data = json_body()
+    roots = list(dict.fromkeys(r for r in str_list(data.get("roots")) if os.path.isdir(r)))
+    options = data.get("options")
+    if not isinstance(options, dict):
+        options = {}
     if not roots:
         return jsonify({"error": "No valid folders selected"}), 400
     job_id = str(uuid.uuid4())
@@ -1378,11 +1514,14 @@ def api_cache_delete():
     saved hashes for that folder combination - it never touches your actual
     photos/videos. The next scan of those folders just rebuilds its cache
     from scratch (a bit slower that one time)."""
-    data = request.get_json(force=True) or {}
-    ids = data.get("ids", [])
+    data = json_body()
+    ids = str_list(data.get("ids"))
     index = load_cache_index()
     deleted, failed = [], []
     for cid in ids:
+        if not is_valid_cache_id(cid):
+            failed.append({"id": cid, "error": "not a cache id"})
+            continue
         try:
             path = cache_file_path(cid)
             if os.path.exists(path):
@@ -1401,14 +1540,27 @@ def api_thumbnail():
     if not path or not os.path.isfile(path) or Image is None:
         return "", 404
     try:
-        with Image.open(path) as im:
-            im.thumbnail((160, 160))
-            buf = io.BytesIO()
-            im.convert("RGB").save(buf, "JPEG", quality=70)
-            buf.seek(0)
-            return send_file(buf, mimetype="image/jpeg")
+        return send_file(render_jpeg(path, 160, 70), mimetype="image/jpeg")
     except Exception:
         return "", 404
+
+
+def render_jpeg(path, max_dim, quality):
+    """Downscaled JPEG of an image, upright (phone photos store rotation as
+    an EXIF flag, so without exif_transpose they show sideways) and with any
+    transparency flattened onto white rather than black."""
+    with Image.open(path) as im:
+        im.thumbnail((max_dim, max_dim))
+        im = ImageOps.exif_transpose(im)
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            im = im.convert("RGBA")
+            bg = Image.new("RGB", im.size, (255, 255, 255))
+            bg.paste(im, mask=im.getchannel("A"))
+            im = bg
+        buf = io.BytesIO()
+        im.convert("RGB").save(buf, "JPEG", quality=quality)
+        buf.seek(0)
+        return buf
 
 
 @app.route("/api/preview")
@@ -1424,12 +1576,7 @@ def api_preview():
     except ValueError:
         max_dim = 900
     try:
-        with Image.open(path) as im:
-            im.thumbnail((max_dim, max_dim))
-            buf = io.BytesIO()
-            im.convert("RGB").save(buf, "JPEG", quality=85)
-            buf.seek(0)
-            return send_file(buf, mimetype="image/jpeg")
+        return send_file(render_jpeg(path, max_dim, 85), mimetype="image/jpeg")
     except Exception:
         return "", 404
 
@@ -1457,59 +1604,6 @@ def api_validate_folder():
     if not os.path.isdir(path):
         return jsonify({"error": "Not a folder (or it doesn't exist)"}), 404
     return jsonify({"path": path})
-
-
-@app.route("/api/delete", methods=["POST"])
-def api_delete():
-    data = request.get_json(force=True) or {}
-    paths = data.get("paths", [])
-    deleted, failed = [], []
-    for p in paths:
-        try:
-            os.remove(p)
-            deleted.append(p)
-        except OSError as e:
-            failed.append({"path": p, "error": str(e)})
-    return jsonify({"deleted": deleted, "failed": failed})
-
-
-@app.route("/api/move", methods=["POST"])
-def api_move():
-    """Moves the given local files into a destination folder (creating it if
-    needed). Used for relocating exact duplicates instead of deleting them.
-    Name collisions at the destination are resolved by appending " (1)",
-    " (2)", etc. - existing files there are never overwritten."""
-    data = request.get_json(force=True) or {}
-    paths = data.get("paths", [])
-    dest = (data.get("dest") or "").strip()
-    if not dest:
-        return jsonify({"error": "No destination folder given"}), 400
-    if not os.path.isdir(dest):
-        try:
-            os.makedirs(dest, exist_ok=True)
-        except OSError as e:
-            return jsonify({"error": f"Could not create destination folder: {e}"}), 400
-
-    moved, failed = [], []
-    for p in paths:
-        try:
-            base = os.path.basename(p)
-            target = os.path.join(dest, base)
-            if os.path.abspath(target) == os.path.abspath(p):
-                failed.append({"path": p, "error": "Source and destination are the same file"})
-                continue
-            if os.path.exists(target):
-                stem, ext = os.path.splitext(base)
-                i = 1
-                while os.path.exists(target):
-                    target = os.path.join(dest, f"{stem} ({i}){ext}")
-                    i += 1
-            shutil.move(p, target)
-            moved.append({"from": p, "to": target})
-        except OSError as e:
-            failed.append({"path": p, "error": str(e)})
-    append_move_batch(dest, moved)
-    return jsonify({"moved": moved, "failed": failed})
 
 
 @app.route("/api/move_log")
@@ -1554,47 +1648,13 @@ def api_move_log_list():
     return jsonify({"batches": out})
 
 
-@app.route("/api/revert", methods=["POST"])
-def api_revert():
-    """Reverts the most recent move batch - moves each file from where it was
-    put back to its original location. Partial success keeps the leftover
-    moves in the log so a retry can finish them."""
-    batches = read_move_log()
-    if not batches:
-        return jsonify({"error": "Nothing to revert."}), 400
-    batch = batches[-1]
-    reverted, failed, reverted_tos = [], [], set()
-    for m in batch.get("moves", []):
-        src, dst = m.get("to"), m.get("from")  # undo: destination -> original
-        try:
-            if not os.path.isfile(src):
-                failed.append({"path": src, "error": "file no longer at the destination"})
-                continue
-            if os.path.exists(dst):
-                failed.append({"path": dst, "error": "original location already occupied"})
-                continue
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.move(src, dst)
-            reverted.append({"from": src, "to": dst})
-            reverted_tos.add(src)
-        except OSError as e:
-            failed.append({"path": src, "error": str(e)})
-    remaining = [m for m in batch.get("moves", []) if m.get("to") not in reverted_tos]
-    if remaining:
-        batch["moves"] = remaining
-        batches[-1] = batch
-    else:
-        batches.pop()
-    write_move_log(batches)
-    return jsonify({"reverted": len(reverted), "failed": failed, "batches_left": len(batches)})
-
-
 # --- Background versions of move / delete / revert (with live per-file log) --
 @app.route("/api/move/start", methods=["POST"])
 def api_move_start():
-    data = request.get_json(force=True) or {}
-    paths = data.get("paths", [])
-    dest = (data.get("dest") or "").strip()
+    data = json_body()
+    paths = list(dict.fromkeys(str_list(data.get("paths"))))
+    dest = data.get("dest") if isinstance(data.get("dest"), str) else ""
+    dest = dest.strip()
     if not dest:
         return jsonify({"error": "No destination folder given"}), 400
     if not paths:
@@ -1604,8 +1664,8 @@ def api_move_start():
 
 @app.route("/api/delete/start", methods=["POST"])
 def api_delete_start():
-    data = request.get_json(force=True) or {}
-    paths = data.get("paths", [])
+    data = json_body()
+    paths = list(dict.fromkeys(str_list(data.get("paths"))))
     if not paths:
         return jsonify({"error": "No files selected"}), 400
     return jsonify({"job_id": start_op_job("delete", run_delete, paths)})
@@ -1615,12 +1675,13 @@ def api_delete_start():
 def api_revert_start():
     if not read_move_log():
         return jsonify({"error": "Nothing to revert."}), 400
-    data = request.get_json(silent=True) or {}
+    data = json_body()
     if data.get("all"):
         return jsonify({"job_id": start_op_job("revert", run_revert_all)})
-    if data.get("paths"):
-        return jsonify({"job_id": start_op_job("revert", run_revert_paths, data["paths"])})
-    batch_id = data.get("batch_id")  # None -> most recent batch
+    paths = str_list(data.get("paths"))
+    if paths:
+        return jsonify({"job_id": start_op_job("revert", run_revert_paths, paths)})
+    batch_id = data.get("batch_id") if isinstance(data.get("batch_id"), str) else None  # None -> most recent
     return jsonify({"job_id": start_op_job("revert", run_revert, batch_id)})
 
 
@@ -1642,9 +1703,10 @@ def api_op_cancel(job_id):
 
 @app.route("/api/organize/plan/start", methods=["POST"])
 def api_organize_plan_start():
-    data = request.get_json(force=True) or {}
-    roots = [r for r in data.get("roots", []) if os.path.isdir(r)]
-    target_root = (data.get("target_root") or "").strip()
+    data = json_body()
+    roots = list(dict.fromkeys(r for r in str_list(data.get("roots")) if os.path.isdir(r)))
+    target_root = data.get("target_root") if isinstance(data.get("target_root"), str) else ""
+    target_root = target_root.strip()
     if not roots:
         return jsonify({"error": "No valid source folders."}), 400
     if not target_root:
@@ -1675,11 +1737,16 @@ def api_organize_plan_result(job_id):
 
 @app.route("/api/organize/apply/start", methods=["POST"])
 def api_organize_apply_start():
-    data = request.get_json(force=True) or {}
-    plan_job = JOBS.get(data.get("plan_job_id"))
-    if not plan_job or "plan" not in plan_job:
-        return jsonify({"error": "Plan expired - please preview again."}), 400
-    return jsonify({"job_id": start_op_job("organize", run_organize_apply, plan_job["plan"])})
+    data = json_body()
+    plan_id = data.get("plan_job_id")
+    with JOBS_LOCK:
+        # pop: a plan can be applied once. A double-click (or a second tab)
+        # would otherwise start two jobs racing to move the same files.
+        plan_job = JOBS.get(plan_id) if isinstance(plan_id, str) else None
+        plan = plan_job.pop("plan", None) if plan_job else None
+    if not plan:
+        return jsonify({"error": "Plan expired or already applied - please preview again."}), 400
+    return jsonify({"job_id": start_op_job("organize", run_organize_apply, plan)})
 
 
 @app.route("/api/export/csv/<job_id>")
@@ -1697,7 +1764,8 @@ def api_export_csv(job_id):
     for i, g in enumerate(result["similar_groups"], start=1):
         for f in g["files"]:
             writer.writerow(["Similar image", i, f["path"], f["size"], time.ctime(f["mtime"])])
-    mem = io.BytesIO(output.getvalue().encode("utf-8"))
+    # utf-8-sig: the BOM makes Excel read non-ASCII paths correctly.
+    mem = io.BytesIO(output.getvalue().encode("utf-8-sig"))
     return send_file(mem, mimetype="text/csv", as_attachment=True, download_name="duplicate_report.csv")
 
 
